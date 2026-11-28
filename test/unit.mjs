@@ -400,11 +400,13 @@ try {
   group('Host and origin fence (web-helpers)')
 
   await check('hostOriginRejection lets loopback and the proxied names through, refuses others', () => {
-    const keys = ['FREILAUF_ALLOWED_HOSTS', 'FREILAUF_VPN_BIND', 'FREILAUF_VPN_PORT']
+    // Both names of each variable: production still sets the legacy CCHUB_* ones,
+    // and env() would fall back to them the moment a FREILAUF_* one is deleted.
+    const keys = ['ALLOWED_HOSTS', 'VPN_BIND', 'VPN_PORT'].flatMap(k => [`FREILAUF_${k}`, `CCHUB_${k}`])
     const vorher = keys.map(k => process.env[k])
     try {
+      for (const k of keys) delete process.env[k]
       process.env.FREILAUF_ALLOWED_HOSTS = 'hub.example.test:8443'
-      delete process.env.FREILAUF_VPN_BIND
       const rej = (m, h, o) => hostOriginRejection(m, h, o)
       equal(rej('GET', { host: '127.0.0.1:8791' }), null, 'loopback address with the hub port')
       equal(rej('GET', { host: 'localhost:9999' }), null, 'loopback name on a tunnelled port')
