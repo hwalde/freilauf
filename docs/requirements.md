@@ -361,6 +361,12 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
   binds exclusively to the VPN address (fail-closed: its unit is not enabled
   at boot), and its host allowlist plus origin check are the rebinding/CSRF
   fence. Nothing may open a second listener or relax either check.
+- The hub repeats that fence itself (`hostOriginRejection()` in
+  `web-helpers.mjs`, called by `route()` and the `/term` upgrade), because a
+  browser on the server reaches 127.0.0.1 without the proxy: Host must be a
+  loopback name (any port) or a name the proxy forwards (`FREILAUF_ALLOWED_HOSTS`,
+  else `VPN_BIND:VPN_PORT`); a write or upgrade carrying an Origin must match
+  that Host. A request without an Origin is not a browser and always passes.
 - `events.mjs` imports nothing; the channel hangs on `addEvent()` in
   `db.mjs`, and every status write adds an event; title generation, archive
   and unarchive call `announceRun()` explicitly. An event carries a signal,

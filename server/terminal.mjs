@@ -9,6 +9,7 @@ import { getRun } from './db.mjs'
 import { sh } from './util.mjs'
 import { isOperatorInput } from './run-state.mjs'
 import { noteOperatorInput } from './reports.mjs'
+import { hostOriginRejection } from './web-helpers.mjs'
 
 // How often at most a writing client asks the database whether its typing
 // answered a "waiting for input". One SELECT by primary key per keystroke would
@@ -29,6 +30,13 @@ export function startTerminalServer(httpServer) {
   httpServer.on('upgrade', async (req, socket, head) => {
     const url = new URL(req.url, 'http://x')
     if (url.pathname !== '/term') return   // leave other upgrades (if added later) untouched
+    // The same host/origin fence as every HTTP request (web-helpers.mjs).
+    const rejected = hostOriginRejection(req.method, req.headers, { upgrade: true })
+    if (rejected) {
+      console.warn(`[term] rejected upgrade: ${rejected}`)
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      return socket.destroy()
+    }
     const runId = url.searchParams.get('run') ?? ''
     const readOnly = url.searchParams.get('ro') !== '0'
     const run = /^[0-9a-f-]{36}$/.test(runId) ? getRun(runId) : null

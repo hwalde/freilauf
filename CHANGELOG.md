@@ -16,6 +16,18 @@ day at the top — the same shape a Keep-a-Changelog release section has, with t
 date doing the work the version number does elsewhere. A day with no section is
 a day on which nothing was released.
 
+## 2026-11-29
+
+### Security
+
+- **The hub checks Host and Origin itself, not only behind the VPN proxy.** A
+  browser running on the server could otherwise address the local port directly.
+  Requests for an unknown host name, and writes or terminal connections from a
+  foreign page, are refused with 403. The UI through the proxy, the CLI, `curl`
+  and agents are unaffected.
+- **Model and endpoint names from vendor catalogs are escaped** before the run
+  form lists them.
+
 ## 2026-11-21
 
 ### Changed

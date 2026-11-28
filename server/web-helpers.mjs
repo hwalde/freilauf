@@ -1,4 +1,40 @@
 // Freilauf — small HTTP helpers shared by pages.mjs and web.mjs.
+import { env } from './env.mjs'
+
+// ---------------- the hub's own host and origin fence ----------------
+// vpn-proxy.mjs fences the VPN path, but a browser ON the server (an agent's
+// automated Chromium) reaches 127.0.0.1 without it: a cross-site form POST or a
+// DNS-rebound name would otherwise start runs here. Clients without an Origin
+// (the CLI, curl, fl-report, agents) are not browsers and stay untouched.
+const LOOPBACK_NAMES = new Set(['127.0.0.1', 'localhost', '[::1]'])
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+/** The names the VPN proxy lets through — the same list and default it computes. */
+function proxiedHosts() {
+  const bind = env('VPN_BIND')
+  const raw = env('ALLOWED_HOSTS') ?? (bind ? `${bind}:${env('VPN_PORT') ?? 8790}` : '')
+  return raw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
+}
+
+/**
+ * Why a request must not reach the router, or null. A loopback name passes on
+ * any port (an SSH tunnel keeps its own port; a rebinding page can never send
+ * one); any other Host must be one the VPN proxy forwards. A writing request or
+ * a WebSocket upgrade that carries an Origin must come from the host it addresses.
+ */
+export function hostOriginRejection(method, headers, { upgrade = false } = {}) {
+  const host = String(headers.host ?? '').toLowerCase()
+  if (host && !LOOPBACK_NAMES.has(host.replace(/:\d+$/, '')) && !proxiedHosts().includes(host)) {
+    return `host '${host}' not allowed`
+  }
+  const origin = headers.origin
+  if (origin !== undefined && (upgrade || !SAFE_METHODS.has(method))
+      && origin !== `http://${host}` && origin !== `https://${host}`) {
+    return `origin '${origin}' does not match host '${host}'`
+  }
+  return null
+}
+
 export function redirect(res, loc) {
   res.writeHead(303, { location: loc }).end()
 }

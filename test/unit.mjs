@@ -69,7 +69,7 @@ try {
     fmtDuration, parseDbUtc, toDbUtc, fmtRelativeTime, fmtDateTime, shortId,
     fmtDbUtc, fmtClock, fmtDatePart, fmtNum, fmtPercent,
     timezoneForLanguage, setTimezone, validTz, tzAbbrev, TIMEZONE_OPTIONS, setPublicHost, publicBase } = await import('../server/util.mjs')
-  const { parseForm, cookieRepo, rememberRepo, requestRepo } = await import('../server/web-helpers.mjs')
+  const { parseForm, cookieRepo, rememberRepo, requestRepo, hostOriginRejection } = await import('../server/web-helpers.mjs')
 
   // ------------------------------------------------------------------
   group('Cron: matching (cronMatches)')
@@ -394,6 +394,40 @@ try {
     equal(requestRepo({ url: '/?repo=abc' }), null, 'non-numeric value')
     equal(requestRepo({ url: '/?repo=-1' }), null, 'no id is negative')
     equal(requestRepo({}), null, 'no url at all')
+  })
+
+  // ------------------------------------------------------------------
+  group('Host and origin fence (web-helpers)')
+
+  await check('hostOriginRejection lets loopback and the proxied names through, refuses others', () => {
+    const keys = ['FREILAUF_ALLOWED_HOSTS', 'FREILAUF_VPN_BIND', 'FREILAUF_VPN_PORT']
+    const vorher = keys.map(k => process.env[k])
+    try {
+      process.env.FREILAUF_ALLOWED_HOSTS = 'hub.example.test:8443'
+      delete process.env.FREILAUF_VPN_BIND
+      const rej = (m, h, o) => hostOriginRejection(m, h, o)
+      equal(rej('GET', { host: '127.0.0.1:8791' }), null, 'loopback address with the hub port')
+      equal(rej('GET', { host: 'localhost:9999' }), null, 'loopback name on a tunnelled port')
+      equal(rej('GET', { host: '[::1]:8791' }), null, 'IPv6 loopback')
+      equal(rej('GET', { host: 'hub.example.test:8443' }), null, 'a name the VPN proxy forwards')
+      equal(rej('POST', {}), null, 'no Host and no Origin: not a browser')
+      isTrue(rej('GET', { host: 'evil.example:8791' }) !== null, 'a rebound name is refused, even for GET')
+      isTrue(rej('GET', { host: 'hub.example.test:9999' }) !== null, 'an allowed name on another port is refused')
+      equal(rej('POST', { host: '127.0.0.1:8791' }), null, 'POST without Origin (CLI, curl, agents)')
+      equal(rej('POST', { host: '127.0.0.1:8791', origin: 'http://127.0.0.1:8791' }), null, 'same-origin POST from the UI')
+      equal(rej('POST', { host: 'hub.example.test:8443', origin: 'https://hub.example.test:8443' }), null, 'UI behind the proxy')
+      isTrue(rej('POST', { host: '127.0.0.1:8791', origin: 'https://example.com' }) !== null, 'cross-site POST refused')
+      isTrue(rej('POST', { host: '127.0.0.1:8791', origin: 'null' }) !== null, 'opaque origin refused')
+      equal(rej('GET', { host: '127.0.0.1:8791', origin: 'https://example.com' }), null, 'a cross-site GET only reads')
+      isTrue(rej('GET', { host: '127.0.0.1:8791', origin: 'https://example.com' }, { upgrade: true }) !== null, 'cross-site WebSocket refused')
+      equal(rej('GET', { host: '127.0.0.1:8791', origin: 'http://127.0.0.1:8791' }, { upgrade: true }), null, 'same-origin WebSocket')
+      delete process.env.FREILAUF_ALLOWED_HOSTS
+      process.env.FREILAUF_VPN_BIND = '127.0.0.2'
+      process.env.FREILAUF_VPN_PORT = '8790'
+      equal(rej('GET', { host: '127.0.0.2:8790' }), null, 'without a list, the proxy default VPN_BIND:VPN_PORT')
+    } finally {
+      keys.forEach((k, i) => { if (vorher[i] === undefined) delete process.env[k]; else process.env[k] = vorher[i] })
+    }
   })
 
   // ------------------------------------------------------------------

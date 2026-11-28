@@ -462,6 +462,10 @@ echo "Session '$SESSION' started in $WORKDIR (Harness: e2e-stub)"
       FREILAUF_RUNS_DIR: join(SB, 'runs'),
       FREILAUF_WORKTREES_DIR: join(SB, 'worktrees'),
       FREILAUF_INTEGRATE_DIR: join(SB, 'integrate'),
+      // The one name the hub accepts besides loopback (its host fence mirrors the
+      // VPN proxy's allowlist): fixed here, so the operator's own list never
+      // decides what the suite sees.
+      FREILAUF_ALLOWED_HOSTS: 'freilauf.test.invalid:8443',
       // The suite owns the integrator's clock: two processes on one integration
       // worktree is a race nobody wants to debug. The hub still integrates on
       // the report path, which is where it matters.

@@ -58,7 +58,7 @@ import { editRun } from './run-edit.mjs'
 import { readApi } from './read-api.mjs'
 import { setPanelValue, deletePanelValue } from './panels.mjs'
 import { mergeByHand, skipMerge, resetIntegration } from './integrate.mjs'
-import { redirect, body as readBody, parseForm, rememberRepo, requestRepo } from './web-helpers.mjs'
+import { redirect, body as readBody, parseForm, rememberRepo, requestRepo, hostOriginRejection } from './web-helpers.mjs'
 import { resolveIncident, resolveIncidentsOf, incidentById } from './incidents.mjs'
 import { t } from './i18n.mjs'
 import { flowRoute, flowApi } from './flows/web.mjs'
@@ -167,6 +167,12 @@ async function closeArchivedSessions(sessions) {
 
 // ---------------- router ----------------
 export async function route(req, res) {
+  const rejected = hostOriginRejection(req.method, req.headers)
+  if (rejected) {
+    console.warn(`[http] rejected ${req.method} ${req.url}: ${rejected}`)
+    res.writeHead(403, { 'content-type': 'text/plain' })
+    return res.end('forbidden: unexpected host or origin\n')
+  }
   const url = new URL(req.url, 'http://x')
   const path = url.pathname
   const formBody = async () => parseForm(await readBody(req))

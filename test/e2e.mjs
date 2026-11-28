@@ -21,6 +21,7 @@ import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, lstatSync, 
 import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { WebSocket } from 'ws'
+import { request as httpRequest } from 'node:http'
 import { group, check, skipped, equal, isTrue, isFalse, contains, waitFor, summary, counter } from './mini.mjs'
 import { newSandbox, sh, hasBinary, freePort, PROJECT } from './sandbox-env.mjs'
 
@@ -227,6 +228,38 @@ try {
     const zweite = await fetchPath('/static/hub.js', { headers: { 'if-none-match': etag } })
     equal(zweite.status, 304, 'the unchanged file is not sent a second time')
     equal((await zweite.text()).length, 0, 'and carries no body at all')
+  })
+
+  // ------------------------------------------------------------------
+  group('Host and origin fence: a browser on the server cannot drive the hub')
+
+  // node:http rather than fetch: fetch will not let a test choose the Host header.
+  const roh = (method, path, headers = {}, body = '') => new Promise((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port: PORT, method, path, headers: {
+      'content-type': 'application/x-www-form-urlencoded', 'content-length': Buffer.byteLength(body), ...headers } },
+    (res) => { let t = ''; res.on('data', (c) => { t += c }); res.on('end', () => resolve({ status: res.statusCode, text: t })) })
+    req.on('error', reject)
+    req.end(body)
+  })
+  const laufZahl = () => db.prepare('SELECT COUNT(*) c FROM runs').get().c
+
+  await check('a cross-site form POST to /api/runs is refused and starts nothing', async () => {
+    const vorher = laufZahl()
+    const r = await roh('POST', '/api/runs', { origin: 'https://example.com' }, 'repo_id=1&prompt=fremd&harness=claude')
+    equal(r.status, 403, 'status')
+    equal(laufZahl(), vorher, 'no run was created')
+  })
+  await check('a rebound host name is refused, even for a read', async () => {
+    equal((await roh('GET', '/', { host: `evil.example:${PORT}` })).status, 403, 'status')
+  })
+  await check('without an Origin (CLI, curl, agents) a write still reaches the API', async () => {
+    const r = await roh('POST', '/api/runs', { accept: 'application/json' }, '')
+    isTrue(r.status !== 403, `not fenced (got ${r.status})`)
+  })
+  await check('the UI behind the VPN proxy keeps working: proxied Host with its own Origin', async () => {
+    const h = { host: 'freilauf.test.invalid:8443', origin: 'https://freilauf.test.invalid:8443', accept: 'application/json' }
+    isTrue((await roh('POST', '/api/runs', h, '')).status !== 403, 'a write passes')
+    equal((await roh('GET', '/', { host: h.host })).status, 200, 'a page renders')
   })
 
   await check('unknown API path answers 404 instead of hanging', async () => {
@@ -655,6 +688,24 @@ try {
     const e = await wsVersuch(`/term?run=${R1}&ro=1`)
     equal(e.art, 'data', `event (${JSON.stringify(e)})`)
     isTrue(e.text.length > 0, 'output received')
+  })
+  await check('a cross-site WebSocket to the terminal is refused; same-origin still connects', async () => {
+    const fremd = await new Promise((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${PORT}/term?run=${R1}&ro=0`, { origin: 'https://example.com' })
+      const t = setTimeout(() => { try { ws.close() } catch {}; resolve({ art: 'timeout' }) }, 8000)
+      ws.on('unexpected-response', (_req, res) => { clearTimeout(t); resolve({ art: 'http', status: res.statusCode }) })
+      ws.on('message', () => { clearTimeout(t); try { ws.close() } catch {}; resolve({ art: 'data' }) })
+      ws.on('error', (err) => { clearTimeout(t); resolve({ art: 'fehler', text: err.message }) })
+    })
+    equal(fremd.art, 'http', `refused at the handshake (${JSON.stringify(fremd)})`)
+    equal(fremd.status, 403, 'status')
+    const eigen = await new Promise((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${PORT}/term?run=${R1}&ro=1`, { origin: `http://127.0.0.1:${PORT}` })
+      const t = setTimeout(() => { try { ws.close() } catch {}; resolve('timeout') }, 8000)
+      ws.on('message', () => { clearTimeout(t); try { ws.close() } catch {}; resolve('data') })
+      ws.on('error', () => { clearTimeout(t); resolve('fehler') })
+    })
+    equal(eigen, 'data', 'the UI\'s own origin gets the terminal')
   })
   await check('unknown run yields 404 instead of hanging', async () => {
     const e = await wsVersuch('/term?run=00000000-0000-4000-8000-000000000000&ro=1')

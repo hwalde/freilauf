@@ -12,6 +12,14 @@
     })
   }
 
+  // Model ids, names and endpoint tags come from vendor catalogs: escaped before
+  // they go into an innerHTML, so a catalog entry can never become markup.
+  function escHtml(v) {
+    return String(v ?? '').replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+    })
+  }
+
   // The time a freshly added schedule chip starts at: an hour after the last
   // one, capped at 23:00 so it never wraps into the previous day.
   function nextTime(last) {
@@ -999,8 +1007,8 @@
         }
         provLabel.hidden = false
         provSel.innerHTML = '<option value="">' + T('js.provider_none', '— none: type the model slug —') + '</option>' +
-          j.provider.map(p => '<option value="' + p.id + '">' + p.label +
-            (p.hinweis ? ' (' + p.hinweis + ')' : '') + '</option>').join('')
+          j.provider.map(p => '<option value="' + escHtml(p.id) + '">' + escHtml(p.label) +
+            (p.hinweis ? ' (' + escHtml(p.hinweis) + ')' : '') + '</option>').join('')
         if (j.provider.some(p => p.id === gewaehlt)) provSel.value = gewaehlt
         provHint.textContent = j.provider.length
           ? T('js.providers_with_creds', 'only providers with credentials, enabled for this coding agent')
@@ -1039,7 +1047,7 @@
         const j = await r.json()
         if (!j.ok) { hinweis.textContent = T('js.list_unreachable', 'List unreachable ({err}) — type the model slug directly.', { err: j.error }); return }
         liste.innerHTML = j.models.map(m =>
-          '<option value="' + m.id + '">' + (m.name !== m.id ? m.name : '') +
+          '<option value="' + escHtml(m.id) + '">' + (m.name !== m.id ? escHtml(m.name) : '') +
           (m.frei ? ' · ' + T('js.free', 'free') : '') + (m.ctx ? ' · ' + Math.round(m.ctx / 1000) + 'k' : '') +
           // Cursor's fast mode is more expensive and not the default — make it
           // visible instead of letting it look like an equal variant.
@@ -1109,8 +1117,8 @@
         }
         const merken = effSel.dataset.gewaehlt || effSel.value || ''
         effLabel.hidden = false
-        effSel.innerHTML = '<option value="">' + T('js.effort_default', '— default{d} —', { d: j.standard ? ' (' + j.standard + ')' : '' }) + '</option>' +
-          j.stufen.map(x => '<option value="' + x + '">' + x + '</option>').join('')
+        effSel.innerHTML = '<option value="">' + T('js.effort_default', '— default{d} —', { d: j.standard ? ' (' + escHtml(j.standard) + ')' : '' }) + '</option>' +
+          j.stufen.map(x => '<option value="' + escHtml(x) + '">' + escHtml(x) + '</option>').join('')
         effSel.value = j.stufen.includes(merken) ? merken : ''
         effHint.textContent = j.hinweis ?? ''
       } catch {
@@ -1133,7 +1141,7 @@
         // regions share a name), you would otherwise pin a different vendor
         // than intended.
         orProv.innerHTML = j.endpoints.map(ep =>
-          '<option value="' + ep.tag + '">' + ep.name + ' — ' + ep.tag +
+          '<option value="' + escHtml(ep.tag) + '">' + escHtml(ep.name) + ' — ' + escHtml(ep.tag) +
           (ep.uptime != null ? ' (' + Math.round(ep.uptime) + '% ' + T('js.uptime', 'uptime') + ')' : '') + '</option>').join('')
       } catch {
         orProv.innerHTML = '<option value="">' + T('js.not_fetchable', '— not fetchable —') + '</option>'
