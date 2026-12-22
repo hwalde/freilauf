@@ -7,6 +7,7 @@
 // assembled ID could simply not exist.
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { HTTP_5XX } from './patterns.mjs'
@@ -16,7 +17,35 @@ import { env } from '../env.mjs'
 
 const execFileAsync = promisify(execFile)
 
-const AUTH_FILE = () => env('CURSOR_AUTH') ?? `${homedir()}/.config/cursor/auth.json`
+/**
+ * Where the CLI may keep its login, in the order they are asked. Since December
+ * 2026 `cursor-agent` is Grok Build and writes `~/.grok/auth.json`; an older one
+ * wrote `~/.config/cursor/auth.json`, which the update leaves behind.
+ * FREILAUF_CURSOR_AUTH replaces both: it is the suites' fence.
+ */
+const authFiles = (home = homedir()) => env('CURSOR_AUTH') ? [env('CURSOR_AUTH')]
+  : [join(process.env.GROK_HOME || join(home, '.grok'), 'auth.json'), join(home, '.config/cursor/auth.json')]
+
+/**
+ * `{ token, refreshToken, writtenAtMs, expiresAtMs }` from the first store that
+ * holds a CURSOR login, or null. By content, not by existence: Grok keeps logins
+ * of other kinds in the same file, and one of those must not hide the old store.
+ * The tokens never leave this file except into a sandboxed run's own home.
+ */
+export function readCursorLogin(files = authFiles()) {
+  for (const file of files) {
+    try {
+      const o = JSON.parse(readFileSync(file, 'utf8'))
+      const s = o?.['cursor::session']
+      const token = s?.key ?? o?.accessToken
+      if (!token) continue
+      const expires = Date.parse(s?.expires_at ?? '')
+      return { token, refreshToken: s?.refresh_token ?? o?.refreshToken ?? null, writtenAtMs: statSync(file).mtimeMs,
+        expiresAtMs: Number.isFinite(expires) ? expires : null }
+    } catch { /* missing or unreadable: the next one */ }
+  }
+  return null
+}
 const API = () => env('CURSOR_API') ?? 'https://api2.cursor.sh'
 
 function cents(v) {
@@ -385,7 +414,8 @@ const plugin = {
     launchOverrides: () => ({ sandbox: 'disabled' }),
 
     /**
-     * The per-run home: cursor's own token file, and nothing else.
+     * The per-run home: cursor's own token file, and nothing else — always in
+     * the shape and place of the CLI the image pins, which predates Grok Build.
      *
      * `~/.cursor/cli-config.json` is named in §7.7 as well and is deliberately
      * left out: §3.4 establishes the KEYS it holds (`sandbox.mode`,
@@ -396,12 +426,12 @@ const plugin = {
      */
     seedHome({ spec = {} } = {}) {
       if (spec.secrets?.mode === 'inject') return []
-      try {
-        return [{ path: '.config/cursor/auth.json', content: readFileSync(AUTH_FILE(), 'utf8'), mode: 0o600 }]
-      } catch {
-        // No token file on the host: the run authenticates with CURSOR_API_KEY.
-        return []
-      }
+      const login = readCursorLogin()
+      // No login on the host: the run authenticates with CURSOR_API_KEY.
+      if (!login) return []
+      const content = JSON.stringify({ accessToken: login.token,
+        ...(login.refreshToken ? { refreshToken: login.refreshToken } : {}) })
+      return [{ path: '.config/cursor/auth.json', content, mode: 0o600 }]
     },
   },
 
@@ -489,7 +519,8 @@ const plugin = {
    * list is ACCOUNT-BOUND (it comes from the server, not the binary), and the
    * CLI names exactly this list when rejecting an unknown model.
    *
-   * Line format: '<id> - <display name>'. IDs ending in '-fast' are cursor's
+   * Line format: '<id> - <display name>', and since Grok Build '  - <id>' with
+   * '*' for the default and no display name. IDs ending in '-fast' are cursor's
    * fast mode (more expensive) — they sort last and are marked, the normal case
    * is the variant without. 'auto - Auto (default)' is part of the list and is
    * therefore a valid --model value like any other; cursor then routes to its
@@ -503,14 +534,15 @@ const plugin = {
       // The header ('Available models') and the tip at the end have no ' - '
       // or no ID shape; both fall out of this pattern by themselves.
       const m = line.trim().match(/^([A-Za-z0-9][\w.\-]*)\s+-\s+(.+)$/)
+        ?? line.match(/^\s+[-*]\s+([A-Za-z0-9][\w.\-]*)(?:\s+\(default\))?\s*$/)
       if (!m) continue
-      const [, id, name] = m
+      const [, id, name = id] = m
       models.push({
         id, name,
         ctx: /\b1M\b/.test(name) ? 1_000_000 : null,
         tools: true,
         fast: id.endsWith('-fast'),
-        auto: id === 'auto',
+        auto: id === 'auto' || id === 'default',
       })
     }
     if (!models.length) throw new Error('cursor-agent models returned no models')
@@ -528,7 +560,6 @@ const plugin = {
     return { stufen: null, hinweisKey: 'effort.cursor_in_id' }
   },
 
-  /** CLI arguments for fl-start: ONLY --model with a verbatim ID from `cursor-agent models`. */
   /**
    * `cursor-agent --resume [chatId]` (measured against the CLI's own --help).
    * The chat id is the transcript's directory name — the same file the hub reads
@@ -567,23 +598,24 @@ const plugin = {
     return messages.length ? { source: 'transcript', messages: messages.slice(-Math.max(1, tail)) } : null
   },
 
+  /** CLI arguments for fl-start: --model with a verbatim ID from `cursor-agent models`, and the hook switch. */
   modelArgs(run, _ctx = null) {
-    const args = []
-    if (!run.model) return { args, fehlt: [] }
-    args.push('--model', run.model)
+    // Grok Build runs the entries of `.cursor/hooks.json` only with this switch,
+    // and without them the hub never learns that a turn ended (measured with
+    // 2.0.25). An older cursor-agent ignores the variable.
+    const args = ['--env', 'GROK_CURSOR_HOOK_ENTRIES=1']
+    if (run.model) args.push('--model', run.model)
     return { args, fehlt: [] }
   },
 
-  /** When the login store was last written; it names no expiry. Never the token. */
+  /** When the login store was last written and until when it holds. Never the token. */
   loginState() {
-    try {
-      const o = JSON.parse(readFileSync(AUTH_FILE(), 'utf8'))
-      return { present: !!o?.accessToken, writtenAtMs: statSync(AUTH_FILE()).mtimeMs, expiresAtMs: null }
-    } catch { return null }
+    const l = readCursorLogin()
+    return l && { present: true, writtenAtMs: l.writtenAtMs, expiresAtMs: l.expiresAtMs }
   },
 
   /**
-   * Subscription usage via the CLI's own token (~/.config/cursor/auth.json):
+   * Subscription usage via the CLI's own token (readCursorLogin above):
    *   - auth/full_stripe_profile                  → plan ("pro", …)
    *   - DashboardService/GetCurrentPeriodUsage    → included amount, included
    *     spend (not totalSpend — that one also holds bonusSpend) and billing
@@ -599,8 +631,7 @@ const plugin = {
    * and usage.mjs falls back to the configured amount.
    */
   async usage(ctx = null) {
-    let token
-    try { token = JSON.parse(readFileSync(AUTH_FILE(), 'utf8')).accessToken } catch { return null }
+    const token = readCursorLogin()?.token
     if (!token) return null
     const headers = { Authorization: `Bearer ${token}`, 'content-type': 'application/json' }
     const get = (path, init) => fetch(`${API()}${path}`, { headers, signal: AbortSignal.timeout(12_000), ...init })

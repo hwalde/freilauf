@@ -14,6 +14,8 @@
 //              This is the SECOND channel next to the stop hook: a repository
 //              that brings its own .cursor/hooks.json keeps the hub from
 //              installing one, and then this is the only one left.
+//              Not with Grok Build (`cursor-agent` since December 2026): it writes
+//              no such record, so there the stop hook is the only channel.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -31,6 +33,15 @@ import { env } from './env.mjs'
 const DATA_DIR = (home = HOME) => env('CURSOR_DIR') ?? process.env.CURSOR_DATA_DIR ?? join(home, '.cursor')
 
 /**
+ * Every directory a transcript may lie under. `cursor-agent` is Grok Build since
+ * December 2026 and writes the same files below `~/.grok/agent-host`; the old
+ * place stays, for an older CLI (the sandbox image pins one). The fence and
+ * CURSOR_DATA_DIR name ONE place and keep doing so.
+ */
+const DATA_DIRS = (home = HOME) => (env('CURSOR_DIR') ?? process.env.CURSOR_DATA_DIR)
+  ? [DATA_DIR(home)] : [DATA_DIR(home), join((home === HOME && process.env.GROK_HOME) || join(home, '.grok'), 'agent-host')]
+
+/**
  * cursor's own slug rule, read from the binary (2026.08.11-e8db854): every
  * character that is not a letter or a digit becomes '-', runs of '-' collapse,
  * the ends are trimmed. The transcripts use the plain form; a second function in
@@ -46,9 +57,11 @@ const DATA_DIR = (home = HOME) => env('CURSOR_DIR') ?? process.env.CURSOR_DATA_D
 export function projectDirs(workdir, home = HOME) {
   const slug = String(workdir ?? '').replace(/[^a-zA-Z0-9]/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '')
   if (!slug) return []
-  const full = join(DATA_DIR(home), 'projects', slug)
-  if (full.length <= 92) return [full]
-  return [full, `${full.slice(0, 84)}-${createHash('sha256').update(full).digest('hex').slice(0, 7)}`]
+  return DATA_DIRS(home).flatMap((dir) => {
+    const full = join(dir, 'projects', slug)
+    if (full.length <= 92) return [full]
+    return [full, `${full.slice(0, 84)}-${createHash('sha256').update(full).digest('hex').slice(0, 7)}`]
+  })
 }
 
 /**

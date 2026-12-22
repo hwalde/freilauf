@@ -156,6 +156,15 @@ change are in `AGENTS.md`.
 
 ## cursor (cursor-agent)
 
+- `cursor-agent` is a link to Grok Build since December 2026 (measured with
+  2.0.25): login in `~/.grok/auth.json`, transcripts below
+  `~/.grok/agent-host/projects`, no `turn_ended` record, and `.cursor/hooks.json`
+  entries run only with `GROK_CURSOR_HOOK_ENTRIES=1`. The update drops the old login.
+  A repository with its own `.cursor/hooks.json` keeps the hub's hooks out, so its
+  runs end only by `fl-report done`.
+- The model list depends on the account's plan: a free account knows one model and
+  refuses every other id. Ids with the effort suffix (`…-medium`) are accepted
+  although the list no longer shows them.
 - `-p` prints and exits; the prompt goes as a positional after `--`; without
   `--trust` the session hangs at the trust dialog.
 - Hooks are `{ version, hooks: { <event>: [{ command }] } }` (flat lists —

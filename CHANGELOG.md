@@ -27,6 +27,10 @@ a day on which nothing was released.
   slot starts normally, every other run continues where it stopped. One message
   names both.
 - Cursor's sign-in screen is recognised as a login problem.
+- **Cursor runs work with the renamed CLI.** `cursor-agent` is Grok Build since
+  December 2026: Freilauf switches its hooks on, so the end of a turn is noticed
+  again, and reads its new model list, login store and transcripts. Older versions
+  keep working.
 
 ## 2026-11-29
 

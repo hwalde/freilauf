@@ -3426,6 +3426,34 @@ print(json.dumps([m.body_from_row(dict(row, supervisor=1)), m.body_from_row(dict
     equal(live.api_pct, 64, 'API bar is the sentence, not the stale 50 on the field')
     equal(live.auto_note, "You've used 9% of your included total usage", 'the hint travels with the bar')
   })
+  await check('Grok Build as cursor-agent: its model list, its login store, its hook switch', async () => {
+    const { readCursorLogin } = await import('../server/harnesses/cursor.mjs')
+    const bin = join(sandbox, 'bin-grok')
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(join(bin, 'cursor-agent'), '#!/bin/sh\ncat <<X\nYou are logged in with cursor.com.\n\nDefault model: grok-4.7\n\nAvailable models:\n  - default\n  * grok-4.7 (default)\n  - gemini-4-argon\nX\n')
+    chmodSync(join(bin, 'cursor-agent'), 0o755)
+    const altPath = process.env.PATH
+    process.env.PATH = `${bin}:${altPath}`
+    try {
+      const ids = (await HARNESS_PLUGINS.cursor.fetchModels()).map(m => m.id)
+      equal(ids.join(','), 'default,gemini-4-argon,grok-4.7', 'exactly the listed ids, the routed one first')
+    } finally { process.env.PATH = altPath }
+    const file = join(sandbox, 'grok-auth.json')
+    writeFileSync(file, JSON.stringify({ 'cursor::session': { key: 'k', expires_at: '2027-02-20T11:12:42Z' } }))
+    const old = join(sandbox, 'old-auth.json')
+    writeFileSync(old, JSON.stringify({ accessToken: 'o', refreshToken: 'r' }))
+    const missing = join(sandbox, 'no-such-auth.json')
+    equal(readCursorLogin([file, old]).token, 'k', 'the new store first')
+    equal(readCursorLogin([file]).expiresAtMs, Date.parse('2027-02-20T11:12:42Z'), 'with its expiry')
+    equal(readCursorLogin([missing, old]).token, 'o', 'the old one without it')
+    equal(readCursorLogin([old]).expiresAtMs, null, 'which names no expiry')
+    equal(readCursorLogin([missing]), null, 'no store')
+    writeFileSync(file, JSON.stringify({ 'https://auth.x.ai::x': { key: 'grok-only' } }))
+    equal(readCursorLogin([file, old]).token, 'o', 'a Grok login of another kind hides nothing')
+    const args = HARNESS_PLUGINS.cursor.modelArgs({ model: 'm' }).args.join(' ')
+    contains(args, '--env GROK_CURSOR_HOOK_ENTRIES=1', 'hooks switched on')
+    contains(args, '--model m', 'and the model')
+  })
   await check('cursor model list puts "auto" first and marks it', async () => {
     const bin = join(sandbox, 'bin-cursor')
     mkdirSync(bin, { recursive: true })
@@ -11426,6 +11454,10 @@ process.stdout.write(JSON.stringify(out))
           equal(mit.length, 1, 'the token file, and nothing else')
           equal(mit[0].path, '.config/cursor/auth.json', 'where cursor looks for it')
           equal(mit[0].mode, 0o600, 'and it is a credential')
+          equal(JSON.parse(mit[0].content).accessToken, 'unit-test-not-a-token', 'the login itself')
+          writeFileSync(fake, JSON.stringify({ 'cursor::session': { key: 'new-shape', refresh_token: 'r', email: null } }))
+          equal((await seed({ spec: { secrets: { mode: 'env' } } }))[0].content,
+            '{"accessToken":"new-shape","refreshToken":"r"}', 'a Grok Build login arrives in the shape the pinned CLI reads')
           equal((await seed({ spec: { secrets: { mode: 'inject' } } })).length, 0,
             'under injection no credential enters the container at all')
         } finally {
