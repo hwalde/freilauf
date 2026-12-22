@@ -5,7 +5,7 @@
 // out — the effort level is PART of the model ID ('claude-opus-5-xhigh'), and
 // the ID goes out verbatim, exactly as `cursor-agent models` printed it. An
 // assembled ID could simply not exist.
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -412,7 +412,7 @@ const plugin = {
   // is a safe hit.
   logPatterns: [
     { typ: 'rate_limit', re: /rate.?limit|\b429\b|too many requests|usage limit reached|out of (requests|credits)/i },
-    { typ: 'auth_error', re: /\b(401|403)\b|not (logged in|authenticated)|unauthori[sz]ed|please run .?cursor-agent login|invalid api key/i },
+    { typ: 'auth_error', re: /\b(401|403)\b|not (logged in|authenticated)|unauthori[sz]ed|please run .?cursor-agent login|choose a sign-in method|invalid api key/i },
     { typ: 'billing_error', re: /\b402\b|insufficient (credits|funds)|billing|subscription (expired|required)|hard limit/i },
     { typ: 'model_error', re: /Cannot use this model/i },
     { typ: 'provider_error', re: new RegExp(`${HTTP_5XX.source}|overloaded|unavailable|connection (error|refused|closed)|ECONNRE|ETIMEDOUT|fetch failed|stream (error|disconnected)`, 'i') },
@@ -572,6 +572,14 @@ const plugin = {
     if (!run.model) return { args, fehlt: [] }
     args.push('--model', run.model)
     return { args, fehlt: [] }
+  },
+
+  /** When the login store was last written; it names no expiry. Never the token. */
+  loginState() {
+    try {
+      const o = JSON.parse(readFileSync(AUTH_FILE(), 'utf8'))
+      return { present: !!o?.accessToken, writtenAtMs: statSync(AUTH_FILE()).mtimeMs, expiresAtMs: null }
+    } catch { return null }
   },
 
   /**

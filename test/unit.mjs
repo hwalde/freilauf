@@ -2589,6 +2589,33 @@ try {
   // itself — the run came through, or the agent demonstrably kept working
   // after the occurrence. Silence proves nothing for red (a blocked agent is
   // silent too), so red resolves only on positive evidence.
+  await check('login recovery: back means written after the stop and not expired', async () => {
+    const { loginIsBack } = await import('../server/login-recovery.mjs')
+    const now = 1_000_000
+    const login = (o = {}) => ({ present: true, writtenAtMs: 600, expiresAtMs: now + 1, ...o })
+    isTrue(loginIsBack(login(), 500, now), 'newer and valid')
+    isTrue(loginIsBack(login({ expiresAtMs: null }), 500, now), 'a store without an expiry')
+    isFalse(loginIsBack(login({ writtenAtMs: 500 }), 500, now), 'the store the agent failed with')
+    isFalse(loginIsBack(login({ expiresAtMs: now }), 500, now), 'expired')
+    isFalse(loginIsBack(login({ present: false }), 500, now), 'logged out')
+    isFalse(loginIsBack(null, 500, now), 'could not be read')
+    isFalse(loginIsBack(login(), NaN, now), 'unknown stop')
+  })
+  await check('login recovery: end for the next slot, resume the rest, stop at the cap', async () => {
+    const { recoveryAction, LOGIN_RESUME_MAX } = await import('../server/login-recovery.mjs')
+    equal(recoveryAction({ nextSlotSoon: true, hasWork: false, resumes: 0 }), 'end', 'a daily agent without work')
+    equal(recoveryAction({ nextSlotSoon: true, hasWork: true, resumes: 0 }), 'resume', 'work is never thrown away')
+    equal(recoveryAction({ nextSlotSoon: false, hasWork: false, resumes: 0 }), 'resume', 'a weekly or single run')
+    equal(recoveryAction({ nextSlotSoon: false, hasWork: true, resumes: LOGIN_RESUME_MAX }), null, 'the cap')
+  })
+  await check('login recovery: the screens the CLIs really show', async () => {
+    const { showsLoginFailure } = await import('../server/login-recovery.mjs')
+    isTrue(showsLoginFailure('claude', 'x\n∷ Login reached its time limit · Please run /login\n❯ '), 'claude, mid-run')
+    isTrue(showsLoginFailure('claude', '∷ Login expired · Sign in again to continue\n  Select login method:'), 'claude, the dialog')
+    isTrue(showsLoginFailure('cursor', '      Choose a sign-in method\n ▶ Sign in with Cursor'), 'cursor')
+    isFalse(showsLoginFailure('claude', '● The login form works.\n❯ '), 'an agent writing about logins')
+    isFalse(showsLoginFailure('claude', `Please run /login\n${'later work\n'.repeat(30)}`), 'long scrolled past')
+  })
   await check('incidentGoneReason: gone is gone — done runs, work after the hit, expired yellow', () => {
     const t0 = Date.parse('2026-08-30T08:14:19Z')
     const config = (ueber) => ({ lastSeenMs: t0, jetztMs: t0 + 20 * 60_000, ...ueber })

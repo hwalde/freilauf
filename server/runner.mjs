@@ -950,6 +950,7 @@ const RECREATED_NOTE = 'Note: the platform had removed this worktree after the r
 const HANDOVER_WHY = {
   fresh: 'Its session has ended, and the operator asked for a fresh agent to carry on instead of continuing its conversation.',
   revived: 'Its session has ended, the operator wants the work to go on, and its conversation cannot be continued.',
+  login: 'Its session stopped because the coding agent\'s login had expired; the operator has logged in again, and its conversation cannot be continued.',
   lost: 'Its session was interrupted (a server restart, an update, a lost tmux server), and its conversation cannot be continued.',
 }
 
@@ -1579,7 +1580,8 @@ export async function launchRun(runId) {
           if (moved) addEvent(runId, 'conversation_retired', { to: moved })
         } catch (e) { addEvent(runId, 'warn', { retire_conversation: e.message }) }
       }
-      const why = resumeInfo.fresh ? HANDOVER_WHY.fresh : operator ? HANDOVER_WHY.revived : HANDOVER_WHY.lost
+      const why = resumeInfo.fresh ? HANDOVER_WHY.fresh : operator ? HANDOVER_WHY.revived
+        : resumeInfo.reason === 'login_restored' ? HANDOVER_WHY.login : HANDOVER_WHY.lost
       const h = handoverPrompt({ run, context, taskPrompt, platformPrompt, why, instruction, finished })
       const offload = offloadPrompt(run.harness, workdir, h.task, h.platform)
       text = offload.prompt

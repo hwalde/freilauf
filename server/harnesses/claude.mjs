@@ -11,7 +11,7 @@
 // reached while the registry is still evaluating. A static import here closes
 // that ring and the first thing to touch it dies in a temporal dead zone. Both
 // places that need the claude windows are async anyway.
-import { existsSync, readFileSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -189,7 +189,7 @@ const plugin = {
     { typ: 'rate_limit', re: /rate_limit_error/i },
     { typ: 'provider_error', re: /API Error: 5\d\d/i },
     { typ: 'provider_error', re: /overloaded_error|\bOverloaded\b/ },
-    { typ: 'auth_error', re: /API Error: (401|403)|Please run \/login|OAuth token (has )?expired/i },
+    { typ: 'auth_error', re: /API Error: (401|403)|Please run \/login|OAuth token (has )?expired|Login (expired|reached its time limit) ·/i },
     { typ: 'billing_error', re: /API Error: 402|credit balance is too low/i },
     { typ: 'provider_error', re: /API Error:.*(fetch failed|socket|ECONN|ETIMEDOUT)/i },
   ],
@@ -639,6 +639,19 @@ const plugin = {
     args.push('--model', run.model)
     if (run.effort) args.push('--effort', run.effort)
     return { args, fehlt: [] }
+  },
+
+  /**
+   * When the login store was last written and until when its token holds — never
+   * the token. claude rewrites the file on `/login` and on every refresh (and for
+   * MCP tokens, which is why the expiry counts too; server/login-recovery.mjs).
+   */
+  loginState() {
+    const file = env('CLAUDE_CREDENTIALS') ?? `${homedir()}/.claude/.credentials.json`
+    try {
+      const o = JSON.parse(readFileSync(file, 'utf8'))?.claudeAiOauth
+      return { present: !!o?.accessToken, writtenAtMs: statSync(file).mtimeMs, expiresAtMs: o?.expiresAt ?? null }
+    } catch { return null }
   },
 
   /**

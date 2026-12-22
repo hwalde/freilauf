@@ -17,7 +17,7 @@
 import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, lstatSync, chmodSync, readdirSync, renameSync } from 'node:fs'
+import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, lstatSync, chmodSync, readdirSync, renameSync, utimesSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { WebSocket } from 'ws'
@@ -2712,6 +2712,73 @@ try {
       equal(lauf(j.runId).status, 'aborted', 'aborted, as before the resume existed')
       const ev = ereignisse(j.runId)
       contains(ev.join(','), 'resume_refused', 'and the refusal is written on the run')
+    })
+    // An expired login: the session stands, the screen shows the failure, and
+    // the login store decides whether anything happens.
+    const waitForAsync = async (ask, what) => {
+      for (let i = 0; i < 100; i++) { if (await ask()) return; await new Promise(r => setTimeout(r, 100)) }
+      throw new Error(`waited 10 s for: ${what}`)
+    }
+    const stoppedAtLogin = async (prompt) => {
+      const k = await laufStarten({ repo_id: repoId, prompt })
+      const s = await sessionMerken(k.runId)
+      // The failure has to be the END of the screen: wait out the stub's own output.
+      const screen = async () => (await sh('tmux', ['capture-pane', '-p', '-t', `=${s}:`])).stdout
+      await waitForAsync(async () => (await screen()).includes('ready for input'), 'the stub agent is up')
+      await sh('tmux', ['send-keys', '-t', `=${s}:`, '-l', '∷ Login expired · Please run /login'])
+      await waitForAsync(async () => (await screen()).includes('Please run /login'), 'the failure is on the screen')
+      db.prepare(`UPDATE runs SET last_activity_at=datetime('now','-2 hours') WHERE id=?`).run(k.runId)
+      db.prepare(`INSERT INTO incidents(run_id, typ, quelle, schwere, erst_gesehen, zuletzt_gesehen)
+                  VALUES(?, 'auth_error', 'hook:claude', 'rot', datetime('now','-2 hours'), datetime('now'))`).run(k.runId)
+      return { id: k.runId, session: s }
+    }
+    const creds = process.env.FREILAUF_CLAUDE_CREDENTIALS
+    const login = ({ expiresAt = Date.now() + 3_600_000, ageMin = 10 } = {}) => {
+      writeFileSync(creds, JSON.stringify({ claudeAiOauth: { accessToken: 'x', expiresAt } }))
+      const at = new Date(Date.now() - ageMin * 60_000)
+      utimesSync(creds, at, at)
+    }
+    const offen = (id) => db.prepare(`SELECT count(*) c FROM incidents WHERE run_id=? AND geloest_am IS NULL`).get(id).c
+    const { recoverLogins } = await import('../server/login-recovery.mjs')
+    await check('an expired login: untouched while it is dead, resumed once it is back', async () => {
+      const k = await stoppedAtLogin('E2E-Login: a single run')
+      login({ expiresAt: Date.now() - 1000 })
+      await recoverLogins()
+      equal(offen(k.id), 1, 'an expired token changes nothing')
+      login({ ageMin: 0 })
+      await recoverLogins()
+      equal(offen(k.id), 1, 'a login of this minute is left to whoever is at the keyboard')
+      isFalse(ereignisse(k.id).includes('login_resume'), 'no resume')
+      login()
+      try { await recoverLogins() } finally { rmSync(creds, { force: true }) }
+      const r = lauf(k.id)
+      if (r.tmux_session) sessions.add(r.tmux_session)
+      equal(r.status, 'running', 'still running')
+      isTrue(!!r.tmux_session, 'in a session')
+      equal(ereignisse(k.id).filter(x => x === 'tmux_started').length, 2, 'a new one')
+      equal(r.resume_attempts, 0, 'the crash budget is untouched')
+      equal(offen(k.id), 0, 'the incident is settled')
+      contains(readFileSync(join(SB, 'runs', k.id, 'resume-prompt.md'), 'utf8'), 'login had expired', 'the agent is told why')
+    })
+    await check('an expired login: a daily agent is freed for its next slot', async () => {
+      const k = await stoppedAtLogin('E2E-Login: a daily agent')
+      const a = db.prepare(`INSERT INTO agents(repo_id, name, harness, model, prompt, branch_mode, schedule_kind, schedule_days, schedule_time, active)
+        VALUES(?, 'E2E-Login-daily', 'claude', 'sonnet', 'x', 'keiner', 'woechentlich', '0,1,2,3,4,5,6', '03:00', 1)`).run(repoId).lastInsertRowid
+      db.prepare('UPDATE runs SET agent_id=? WHERE id=?').run(a, k.id)
+      const setPipeline = (v) => db.prepare(`INSERT INTO settings(key,value) VALUES('pipeline_on',?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(v)
+      const before = db.prepare(`SELECT value FROM settings WHERE key='pipeline_on'`).get()?.value ?? '0'
+      setPipeline('1')
+      login()
+      try { await recoverLogins() } finally {
+        setPipeline(before)
+        rmSync(creds, { force: true })
+        db.prepare('UPDATE agents SET active=0 WHERE id=?').run(a)
+      }
+      equal(lauf(k.id).status, 'aborted', 'ended')
+      equal(offen(k.id), 0, 'the incident is settled')
+      const ev = db.prepare(`SELECT payload FROM events WHERE run_id=? AND kind='aborted'`).get(k.id)
+      contains(ev.payload, 'login_restored', 'and the record says why')
     })
     // The record of which sessions are active, and the time the machine was off.
     await check('a pass records the sessions it saw alive; the downtime after that is taken off the clock', async () => {

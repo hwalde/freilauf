@@ -16,6 +16,18 @@ day at the top — the same shape a Keep-a-Changelog release section has, with t
 date doing the work the version number does elsewhere. A day with no section is
 a day on which nothing was released.
 
+## 2026-12-22
+
+### Fixed
+
+- **Agents recover by themselves after an expired login.** A run that stopped at
+  an expired Claude or Cursor login stayed open and kept its agent's schedule
+  blocked, even after the operator had logged in again. Freilauf now notices the
+  new login: a run whose agent is due again within a day is ended so the next
+  slot starts normally, every other run continues where it stopped. One message
+  names both.
+- Cursor's sign-in screen is recognised as a login problem.
+
 ## 2026-11-29
 
 ### Security

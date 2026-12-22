@@ -713,6 +713,14 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
 - The `_pane_died` format is `|`-separated, `exitStatus()` compares before
   converting, and a missing exit code is never read as 0.
 - `pushOperatorBase()` runs for inactive repos too.
+- An expired login must not block an agent past the login's return
+  (`server/login-recovery.mjs`): a `running` run with an open `auth_error` whose
+  screen shows the failure is ended when its agent has a slot within 24 hours that
+  will start (pipeline on, repo active) and the run holds no work, otherwise resumed (at most three times). "Back" means the
+  CLI's login store was written after the agent stopped, has not expired and has
+  been quiet for five minutes (an operator may have logged in inside that
+  session); no probe, no model. Resuming scheduled agents instead would start at once what
+  their schedules keep apart. Runs waiting for help and sandboxed runs are left alone.
 - A run's token counts sum only `output_tokens` as output; the three
   prompt-side fields are input; totals cover the whole transcript.
 

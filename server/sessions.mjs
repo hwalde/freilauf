@@ -990,6 +990,18 @@ function releaseSandbox(runId, source) {
 }
 
 /**
+ * Close the session of a run that is about to be resumed. Unhooked from the row
+ * BEFORE it is killed, so a watcher pass in between does not read the vanished
+ * session as lost and start a second resume; the container first, for the
+ * reason the kill route gives.
+ */
+export async function closeSessionForResume(run) {
+  db.prepare('UPDATE runs SET tmux_session=NULL, tmux_closed_at=NULL WHERE id=?').run(run.id)
+  try { await stopRunContainer(run) } catch { /* fail-soft: the session still has to go */ }
+  await sh('tmux', ['kill-session', '-t', `=${run.tmux_session}`])
+}
+
+/**
  * End a run on purpose — THE body of the kill route, and of a supervisor's
  * `end` (server/supervision-acts.mjs). One function so "ended by the operator"
  * and "ended by the supervisor" cannot come to mean two different ends; only

@@ -214,6 +214,13 @@ async function runTick() {
   // A complete no-op for every run that is not sandboxed.
   try { await watchSandboxBlocks() } catch (e) { console.error('[sandbox]', e.message) }
   await assessIncidents()
+  // A login that came back: the runs that stopped at the expired one no longer
+  // block their agents (server/login-recovery.mjs). Before the notifications, so
+  // an incident settled here does not page.
+  try {
+    const { recoverLogins } = await import('./login-recovery.mjs')
+    await recoverLogins()
+  } catch (e) { console.error('[login]', e.message) }
   await notifyDueIncidents()
   await providerPulse()
   await finishCostsPass()

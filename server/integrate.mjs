@@ -419,7 +419,7 @@ async function baseShaOf(run, repo, tip) {
  * the same instinct `cleanupWorktrees()` already had with `!dirty.ok`, and the
  * same family as `--no-optional-locks` returning an empty status.
  */
-async function dirtyFiles(run, repo) {
+export async function dirtyFiles(run, repo) {
   if (!run.workdir_effective || !existsSync(run.workdir_effective)) return { files: [], unknown: false }
   // --no-optional-locks so the hub does not fight the agent's own git commands
   // over the index lock: a status that refreshes the index can block one.

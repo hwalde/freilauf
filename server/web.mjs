@@ -832,14 +832,8 @@ async function api(req, res, url) {
     const finished = run.status === 'done'
     if (finished && !instruction) return refuse(t('run.revive_needs_text'))
     if (sessionOpen) {
-      // Unhooked from the row BEFORE it is killed, so a watcher pass in between
-      // does not read the vanished session as lost and start a second resume;
-      // the container first, for the reason the kill route gives.
-      db.prepare('UPDATE runs SET tmux_session=NULL, tmux_closed_at=NULL WHERE id=?').run(run.id)
-      const { sh } = await import('./util.mjs')
-      const { stopRunContainer } = await import('./sessions.mjs')
-      try { await stopRunContainer(run) } catch { /* fail-soft: the session still has to go */ }
-      await sh('tmux', ['kill-session', '-t', `=${run.tmux_session}`])
+      const { closeSessionForResume } = await import('./sessions.mjs')
+      await closeSessionForResume(run)
     }
     // Everything the ending wrote about a failed/aborted run is taken back
     // before the resume, not after it: `resumeRun()` refuses anything but a
