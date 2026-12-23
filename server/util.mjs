@@ -156,6 +156,27 @@ export async function sendCommandToSession(session, typed, text) {
   return sh('tmux', ['send-keys', '-t', target, 'Enter'])
 }
 
+/**
+ * The first keystrokes of every message the hub ITSELF types into a session —
+ * the finish gate's, "main has moved", a flow's, a review's. The agent's prompt
+ * hook reports the line back whenever the CLI submits it, which for a queued
+ * message can be minutes after the run was merged; the tag is what then says
+ * nobody commissioned anything (reports.mjs, submissionKind).
+ */
+export const HUB_TAG = 'freilauf-hub'
+
+/**
+ * Type one of the hub's own messages. The tag is TYPED, the text pasted: claude
+ * hands its prompt hook a long paste wrapped in `<pasted_content …>`, so a tag
+ * inside the paste would not lead the line. A slash command goes out untagged —
+ * behind a tag it would no longer be one — and so its echo reads as a person's.
+ */
+export async function sendHubMessage(session, text) {
+  const s = String(text ?? '')
+  if (/^\s*\/[\w:-]+(\s|$)/.test(s)) return sendToSession(session, s)
+  return sendCommandToSession(session, `<${HUB_TAG}>`, ` ${s}`)
+}
+
 export function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))

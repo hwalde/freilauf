@@ -1763,6 +1763,14 @@ try {
     isFalse(JSON.stringify(j).includes('"matcher"'), 'no claude shape')
   })
 
+  await check('a hook of one of cursor\'s subagents is told apart by its transcript', () => {
+    const root = '/home/u/.grok/agent-host/projects/p/agent-transcripts/7c493ea7'
+    isTrue(HP.cursor.subagentHook({ transcript_path: `${root}/subagents/ebf7e48e/ebf7e48e.jsonl` }), 'a subagent')
+    isFalse(HP.cursor.subagentHook({ transcript_path: `${root}/7c493ea7.jsonl` }), 'the run\'s own conversation')
+    isFalse(HP.cursor.subagentHook({ transcript_path: '/w/subagents/agent-transcripts/a/a.jsonl' }), 'a project folder of that name')
+    isFalse(HP.cursor.subagentHook({}), 'an older CLI or fl-report that names no file')
+  })
+
   await check('the hub knows the hook file is its own, not the agent\'s work', () => {
     // Otherwise every cursor worktree counts as dirty forever and is never
     // removed — the same trap the worktree extras once fell into.
@@ -9186,6 +9194,36 @@ print(json.dumps([m.body_from_row(dict(row, supervisor=1)), m.body_from_row(dict
     isFalse(commissionOnWorking('injected', 5_000, 120_000), 'so it opens no commission after a report')
     isFalse(commissionOnWorking('injected', 999_000, 120_000), 'nor long after one — it is never a person')
     isFalse(restartCommissionOnWorking('injected'), 'and it restarts no open commission either')
+  })
+
+  await check('a line the hub typed itself is never a person, however late it is submitted', async () => {
+    // Run 9474a0a9: six gate messages queued in a busy cursor session were
+    // submitted one by one after the merge, and each opened a follow-up.
+    const { submissionKind, attentionSource, commissionOnWorking, restartCommissionOnWorking } = await import('../server/reports.mjs')
+    const { HUB_TAG } = await import('../server/util.mjs')
+    for (const [what, head, want] of [
+      ['as cursor hands it over', `<${HUB_TAG}> Freilauf: report received — but the run is NOT finished yet.`, 'hub'],
+      ['as claude hands over a long paste', `<${HUB_TAG}> <pasted_content id="97d4"> Freilauf: report received`, 'hub'],
+      ['a person writing about one', `what does <${HUB_TAG}> mean?`, 'human'],
+      ['a person quoting the text without the tag', 'Freilauf: report received — what now?', 'human'],
+      ['no head at all', undefined, 'human'],
+    ]) equal(submissionKind(head), want, what)
+    equal(attentionSource({ source: 'prompt', prompt_head: `<${HUB_TAG}> x` }), 'hub', 'the history names the hub')
+    isFalse(commissionOnWorking('hub', Infinity), 'opens no commission at any distance')
+    isFalse(restartCommissionOnWorking('hub'), 'and restarts none')
+
+    // The goal is typed without a tag, because a tagged line is no slash command.
+    const goal = 'all  tests are green, ' + 'and the report is written '.repeat(8)
+    const run = { harness: 'claude', goal, goal_sent_at: '2026-12-23 04:00:00' }
+    const head = (s) => s.replace(/\s+/g, ' ').trim().slice(0, 120)   // what fl-report sends
+    const sent = (s) => ({ source: 'prompt', prompt_head: head(s), prompt_len: s.replace(/\s+/g, ' ').trim().length })
+    equal(attentionSource(sent(`/goal ${goal}`), run), 'hub', 'the goal in an idle session')
+    equal(attentionSource(sent(`Goal set: ${goal}`), run), 'hub', 'the goal out of the queue')
+    equal(attentionSource(sent(`/goal ${goal} AND ALSO update the README`), run), 'prompt', 'a person who retypes it and adds to it')
+    equal(attentionSource({ source: 'prompt', prompt_head: '/goal be green' }, { ...run, goal: 'be green' }), 'hub', 'a short goal needs no length')
+    equal(attentionSource({ source: 'prompt', prompt_head: '/goal something else' }, run), 'prompt', 'a goal a person sets is a person\'s')
+    equal(attentionSource(sent(`/goal ${goal}`), { ...run, goal_sent_at: null }), 'prompt',
+      'and so is this one while the hub has typed none')
   })
 
   await check('every built-in coding agent declares how its attention reaches the hub', async () => {

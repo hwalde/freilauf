@@ -71,7 +71,7 @@ if [[ -z "$RUN_ID" ]]; then
     exit 3
 fi
 
-TEXT="" ; FILE_ARG="" ; DETAIL_ARG="" ; ERR="" ; SESSION_ID="" ; PROMPT_HEAD=""
+TEXT="" ; FILE_ARG="" ; DETAIL_ARG="" ; ERR="" ; SESSION_ID="" ; PROMPT_HEAD="" ; PROMPT_LEN="" ; TRANSCRIPT=""
 # Claude calls the StopFailure hook without arguments and delivers the event as JSON
 # on stdin: { "error": "rate_limit", "last_assistant_message": "…", "session_id": "…" }.
 # The other hook kinds (Stop, SessionEnd, Notification) get the same JSON shape.
@@ -112,6 +112,12 @@ except Exception: pass' 2>/dev/null || true)"
         SESSION_ID="$(printf '%s' "$HOOK_JSON" | python3 -c 'import json,sys
 try: j=json.load(sys.stdin); print(j.get("session_id") or "")
 except Exception: pass' 2>/dev/null || true)"
+        # Which conversation the hook speaks for, where the CLI names its file:
+        # the only thing that tells a subagent's `stop` from the run's own on
+        # cursor (harnesses/cursor.mjs, subagentHook).
+        TRANSCRIPT="$(printf '%s' "$HOOK_JSON" | python3 -c 'import json,sys
+try: j=json.load(sys.stdin); print(str(j.get("transcript_path") or "")[:1000])
+except Exception: pass' 2>/dev/null || true)"
         # The START of the submitted line, for `_working prompt` only. Claude's
         # UserPromptSubmit payload carries the text as `prompt` (measured on
         # 2.1.261: cwd, hook_event_name, permission_mode, prompt, prompt_id,
@@ -121,11 +127,15 @@ except Exception: pass' 2>/dev/null || true)"
         # (reports.mjs, injectedSubmission). Bounded to 120 characters and
         # single-line: the hub needs the opening tag and nothing else, it stores
         # none of it, and an operator's instruction is not this script's to ship.
+        # cursor names the field `prompt` too; hermes nests it (extra.user_message).
         PROMPT_HEAD="$(printf '%s' "$HOOK_JSON" | python3 -c 'import json,sys
 try:
     j = json.load(sys.stdin)
-    print(" ".join(((j.get("prompt") or "").strip()).split())[:120])
+    p = j.get("prompt") or (j.get("extra") or {}).get("user_message")
+    t = " ".join(p.split()) if isinstance(p, str) else ""
+    if t: print(len(t), t[:120])
 except Exception: pass' 2>/dev/null || true)"
+        PROMPT_LEN="${PROMPT_HEAD%% *}" ; PROMPT_HEAD="${PROMPT_HEAD#* }"
     fi
     if [[ "$KIND" == "_api_error" ]]; then set --; fi
 fi
@@ -152,7 +162,7 @@ if [[ "$KIND" == "reply" && -z "${TEXT//[[:space:]]/}" ]]; then
 fi
 
 # Build the payload as JSON with python3 (quoting-safe, no jq dependency).
-PAYLOAD="$(python3 - "$KIND" "$TEXT" "$FILE_ARG" "$DETAIL_ARG" "$ERR" "$SESSION_ID" "$PROMPT_HEAD" <<'PY'
+PAYLOAD="$(python3 - "$KIND" "$TEXT" "$FILE_ARG" "$DETAIL_ARG" "$ERR" "$SESSION_ID" "$PROMPT_HEAD" "$TRANSCRIPT" "$PROMPT_LEN" <<'PY'
 # `os` is used below for os.path.isfile — it was lost once, and the failure is
 # invisible until the ONE call that matters: `fl-report done --file <report>`
 # dies with a NameError, so an agent finishes its work and cannot say so.
@@ -161,6 +171,8 @@ PAYLOAD="$(python3 - "$KIND" "$TEXT" "$FILE_ARG" "$DETAIL_ARG" "$ERR" "$SESSION_
 import json, os, sys
 kind, text, file_arg, detail_arg, err, session_id = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
 prompt_head = sys.argv[7] if len(sys.argv) > 7 else ""
+transcript = sys.argv[8] if len(sys.argv) > 8 else ""
+prompt_len = sys.argv[9] if len(sys.argv) > 9 else ""
 body = {"kind": kind}
 if kind == "_api_error":
     body["error"] = err or "unknown"
@@ -186,6 +198,8 @@ elif kind in ("_working", "_waiting"):
     # operator's lines must go on opening follow-ups exactly as they did.
     if prompt_head:
         body["prompt_head"] = prompt_head
+        if prompt_len.isdigit():
+            body["prompt_len"] = int(prompt_len)
 else:
     if file_arg and os.path.isfile(file_arg):
         with open(file_arg, encoding="utf-8", errors="replace") as fh:
@@ -197,6 +211,8 @@ else:
         body["text"] = text
 if session_id:
     body["session_id"] = session_id
+if transcript:
+    body["transcript_path"] = transcript
 print(json.dumps(body))
 PY
 )"

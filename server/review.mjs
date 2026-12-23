@@ -25,7 +25,7 @@
 // updates the same review.
 import { join } from 'node:path'
 import db, { getRepo, getRun, addEvent, getSetting } from './db.mjs'
-import { sh, shortId, sendToSession, detailUrl, escapeHtml as e, RUNS_DIR, fmtDbUtc } from './util.mjs'
+import { sh, shortId, sendHubMessage, detailUrl, escapeHtml as e, RUNS_DIR, fmtDbUtc } from './util.mjs'
 import { allPlugins, getPlugin, pluginKind } from './plugins/registry.mjs'
 import { isPluginEnabled } from './plugins/store.mjs'
 import { pluginCtx } from './plugins/context.mjs'
@@ -281,7 +281,7 @@ async function deliverChanges(run, repo, comments, via) {
   if (!run.tmux_session || run.tmux_closed_at) return { ok: false, error: t('review.err_no_session') }
   const text = M_CHANGES.replaceAll('{base}', repo.base_branch).replace('{comments}', comments)
     .replace('{report_file}', join(RUNS_DIR, run.id, 'report.md'))
-  const r = await sendToSession(run.tmux_session, text)
+  const r = await sendHubMessage(run.tmux_session, text)
   if (r && r.ok === false) return { ok: false, error: t('review.err_no_session') }
   const { startFollowUpCommission, noteOperatorInput } = await import('./reports.mjs')
   noteOperatorInput(run.id, via)

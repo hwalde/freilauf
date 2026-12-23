@@ -437,7 +437,9 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
   `waiting_help`.
 - `fl-report` prints the hub's `message`; the report route must answer 2xx;
   channels without a caller get the text typed into the session, and
-  `via:'internal'` carries the cursor loop guard.
+  `deliver()` repeats one only when its key changes or after two minutes, and an
+  answer given over HTTP counts as sent. The commit request's key names no files
+  (a busy agent changes the list all the time); a conflict's names the tip.
 - The check loop has its own 5-second timer with `nextCheckDelayMs()`, at most
   two git checks at a time, cheap status via `git --no-optional-locks status
   --porcelain`, dry run only when the tip moved; `integrateTick(nowMs)` takes
@@ -520,7 +522,11 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
 
 - `handleReport()` accepts a first report only in `running`/`waiting_help`;
   the three cursor end channels together notify exactly once (`notified:*`
-  per run). cursor's `finishByTurnEnd()` fires only from `running`.
+  per run). cursor's `finishByTurnEnd()` fires only from `running` and
+  never inside the finish gate: a later turn's closing words must not overwrite
+  the agent's report; where a turn end opened the gate they are added.
+- A hook that fired for a subagent (the plugin's `subagentHook`) is dropped
+  whole; read as the run's, it merges work the agent is still doing.
 - A report from a finished run is a follow-up: same command, appended to
   `report_md` and kept in `followup_md`, same finish gate with
   `finish_started_at` reset, `followup_open` tells the integrator's three ends
@@ -649,9 +655,19 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
 - A nudge's echo (`submissionKind()` → source `supervisor`) opens nothing,
   restarts nothing and answers no help call, because the nudge already did
   each of them as the supervisor's: it is recognised by the tag the hub types
-  first, or — where the hook sends no head (cursor, hermes) — by
+  first, or — where the hook sends no head — by
   `runs.nudge_typed_at` within `NUDGE_ECHO_MS`, once (the reader clears it);
   any other absent head is a person's, as it always was.
+- A message the hub types for itself (gate, "main has moved", review, sandbox
+  refusal, a flow's text) goes through `sendHubMessage()`, whose typed tag
+  `<freilauf-hub>` makes its echo the source `hub`; the prompt of an automatic
+  resume carries the same tag, and the goal is known by the forms its plugin
+  names (`goal.echoes`). It opens no commission, restarts none
+  and answers no help call, however many arrive and however late, because a CLI
+  hands its queue over one by one after the merge. The operator's text from the
+  send form and of a revive is a person's and is never tagged. Two exceptions: a
+  flow's slash command goes out untagged, and opencode reports `busy` without a
+  text, so there only the grace window protects a finished run.
 - `agentWaiting()` is the one predicate for the five readers and is the
   agent's word unless `last_activity_at` contradicts it by more than
   `ATTENTION_STALE_MS`; silence never overrules a hook.

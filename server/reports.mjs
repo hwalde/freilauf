@@ -7,7 +7,7 @@ import db, { addEvent } from './db.mjs'
 // literally called `notify`, and a parameter that silently shadows a module
 // import is the kind of trap that only shows up the day somebody moves a line.
 import { notify as notifyChannels, notifyOnFor, detailUrl } from './notify.mjs'
-import { sh, parseDbUtc } from './util.mjs'
+import { sh, parseDbUtc, HUB_TAG } from './util.mjs'
 import { env } from './env.mjs'
 import { reportIncident, detectorLog, openIncidentsOf } from './incidents.mjs'
 import { typeFromClaudeError, typeFromText, TYPE_TEXT, foreignClaudeSession, isSessionStopped } from './detect.mjs'
@@ -24,6 +24,18 @@ const MAX_REPORT = 200 * 1024   // planning 11: report ≤ 200 kB
  * session id. Without the guard its failures land on this run as red incidents.
  */
 const HOOK_KINDS = ['_turn_end', '_exit', '_api_error', '_rate_limit', '_idle', '_working', '_waiting']
+
+/**
+ * A hook that fired for one of the agent's SUBAGENTS, where the CLI uses the
+ * main conversation's event for it and only its plugin can tell
+ * (`subagentHook`). Dropped whole: read as the run's, a subagent's turn end
+ * closes and merges a run whose agent is still working.
+ */
+function droppedSubagentHook(run, kind, body) {
+  if (!HOOK_KINDS.includes(kind) || !getHarness(run.harness)?.subagentHook?.(body)) return false
+  detectorLog(run.id, { art: 'verworfen', grund: 'hook report from a subagent of the run', kind, session: body.session_id })
+  return true
+}
 
 // ------------------------------------------------------------ the run's own token
 //
@@ -543,9 +555,14 @@ export function injectedSubmission(head) {
 export function attentionSource(body, run = null, nowMs = Date.now()) {
   const source = body?.source ?? 'hook'
   if (source !== 'prompt') return source
-  const kind = submissionKind(body?.prompt_head, { nudgeTypedAt: run?.nudge_typed_at ?? null, nowMs })
-  return kind === 'injected' ? 'injected' : kind === 'nudge' ? 'supervisor' : source
+  const kind = submissionKind(body?.prompt_head, { nudgeTypedAt: run?.nudge_typed_at ?? null, nowMs,
+    length: body?.prompt_len ?? null,
+    goalEchoes: run?.goal_sent_at ? getHarness(run.harness)?.goal?.echoes?.(run.goal) : null })
+  return { injected: 'injected', nudge: 'supervisor', hub: 'hub' }[kind] ?? source
 }
+
+/** The sources behind which no person stands: they commission nothing and answer no question. */
+const NOT_A_PERSON = ['injected', 'supervisor', 'hub']
 
 /**
  * A supervisor's nudge (server/supervision-acts.mjs) is a THIRD kind of
@@ -556,11 +573,11 @@ export function attentionSource(body, run = null, nowMs = Date.now()) {
  * marked as the supervisor's. The agent's own `_working prompt` hook that
  * follows a beat later is its ECHO and must change nothing further.
  *
- * Recognised two ways, because only one CLI sends a head:
+ * Recognised two ways, because not every hook sends a head:
  *   - by the tag the hub TYPES as the first keystrokes of every nudge (typed,
  *     not pasted, so the head starts with it even when claude collapses a long
  *     paste into a `[Pasted text #n]` placeholder);
- *   - where the hook carries no head at all (cursor, hermes), by
+ *   - where the hook carries no head at all (a plugin that has no text), by
  *     `runs.nudge_typed_at` within `NUDGE_ECHO_MS` — once: the reader that
  *     spends it clears it, so a person's line after the echo is a person's.
  */
@@ -576,14 +593,34 @@ export function nudgeSubmission(head) {
 }
 
 /**
+ * A line the hub typed for itself (util.sendHubMessage), or the goal it typed
+ * after the start (`goalEchoes`, the forms the plugin says its prompt hook
+ * reports one in). By TEXT and never by time or count: a CLI that queues hands
+ * them in one by one, any number of them, minutes after the run was merged.
+ */
+export function hubSubmission(head, goalEchoes = null, length = null) {
+  if (typeof head !== 'string' || !head.trim()) return false
+  const s = head.trimStart()
+  if (s.startsWith(`<${HUB_TAG}>`)) return true
+  // fl-report folds the whitespace and sends the first 120 characters plus the
+  // full length: a person may retype a long goal and add a sentence at its end.
+  const chars = (x) => [...String(x).replace(/\s+/g, ' ').trim()]
+  const cut = (x) => chars(x).slice(0, 120).join('').trim()
+  return (goalEchoes ?? []).some(echo => cut(echo) === cut(s)
+    && (chars(echo).length <= 119 || chars(echo).length === length))
+}
+
+/**
  * Who submitted this line: `'injected'` (the harness wrote it to itself),
- * `'nudge'` (the echo of a supervisor's nudge) or `'human'`. Pure — the head as
- * the hook sent it, the run's `nudge_typed_at`, and now. An ABSENT head is a
+ * `'nudge'` (the echo of a supervisor's nudge), `'hub'` (the echo of one of the
+ * hub's own messages) or `'human'`. Pure — the head as the hook sent it, the
+ * run's `nudge_typed_at`, its goal's echoes, and now. An ABSENT head is a
  * human's, as it always was, unless a nudge was typed within `NUDGE_ECHO_MS`.
  */
-export function submissionKind(head, { nudgeTypedAt = null, nowMs = Date.now() } = {}) {
+export function submissionKind(head, { nudgeTypedAt = null, goalEchoes = null, length = null, nowMs = Date.now() } = {}) {
   if (injectedSubmission(head)) return 'injected'
   if (nudgeSubmission(head)) return 'nudge'
+  if (hubSubmission(head, goalEchoes, length)) return 'hub'
   const absent = typeof head !== 'string' || !head.trim()
   const typedMs = parseDbUtc(nudgeTypedAt)
   if (absent && Number.isFinite(typedMs) && nowMs - typedMs >= -5_000 && nowMs - typedMs <= NUDGE_ECHO_MS) return 'nudge'
@@ -610,13 +647,14 @@ function spendNudgeEcho(runId) {
  *                     the conclusion stays just as wrong. Measured: run
  *                     1e4ec85e's still-standing phantom commission arrived
  *                     3389 seconds after the report, comfortably past any window.
+ *   source 'hub'      the hub typed that line (see `hubSubmission`): never either.
  *   anything else     a tool call, opencode's busy, an unnamed hook: only once
  *                     the grace window since the last report has passed. Inside
  *                     it, it is the reporting turn finishing.
  */
 export function commissionOnWorking(source, sinceReportMs, graceMs = attentionGraceMs()) {
   // 'supervisor': the echo of a nudge, whose commission the nudge itself opened.
-  if (source === 'injected' || source === 'supervisor') return false
+  if (NOT_A_PERSON.includes(source)) return false
   if (source === 'prompt') return true
   return !(Number.isFinite(sinceReportMs) && sinceReportMs < graceMs)
 }
@@ -712,6 +750,7 @@ export async function handleReport(runId, body, via = 'http') {
       kind, session: body.session_id })
     return { ok: true, message: null }
   }
+  if (droppedSubagentHook(run, kind, body)) return { ok: true, message: null }
   let text = typeof body.text === 'string' ? body.text : ''
   if (typeof body.file === 'string') {
     if (body.file.length > MAX_REPORT) return { ok: false, error: 'payload too large' }
@@ -836,7 +875,8 @@ export async function handleReport(runId, body, via = 'http') {
       // question with no answer, take the run out of "needs you", and leave the
       // human who was asked with nothing to see. The echo of a nudge is the
       // other: the nudge answered the call itself, marked as the supervisor's.
-      if (run.status === 'waiting_help' && source !== 'injected' && source !== 'supervisor') answerHelpCall(runId, null, 'session')
+      // And a message of the hub's own that was still queued answers nothing.
+      if (run.status === 'waiting_help' && !NOT_A_PERSON.includes(source)) answerHelpCall(runId, null, 'session')
       break
     }
     case 'reply':
@@ -997,6 +1037,19 @@ async function handleAccessRequest(run, text, { followup = false } = {}) {
     + 'attempt; if it is not, you will be told in this session. Do not work around the sandbox.' }
 }
 
+/** How the note under a report the hub wrote itself begins — and how such a report is recognised. */
+const CLOSED_BY_TURN_END = '_(Freilauf closed this run: the agent ended its turn without calling `fl-report done`'
+
+/** Closing words of a later turn, into a report that is only closing words so far. */
+function addClosingWords(run, words) {
+  const at = String(run.report_md ?? '').lastIndexOf(CLOSED_BY_TURN_END)
+  if (at < 0 || !words) return
+  const before = run.report_md.slice(0, at).trim()
+  if (before.includes(words)) return
+  const note = `${CLOSED_BY_TURN_END}. The text above is the agent's own closing messages.)_`
+  db.prepare('UPDATE runs SET report_md=? WHERE id=?').run([before, words, note].filter(Boolean).join('\n\n'), run.id)
+}
+
 /**
  * The agent ended its turn without reporting — close the run anyway.
  *
@@ -1018,6 +1071,11 @@ async function handleAccessRequest(run, text, { followup = false } = {}) {
  * else — the notification, events, flows, cost accounting — happens because this goes
  * back through the normal 'done' path instead of writing the row itself.
  *
+ * Never from a run in the finish gate either: the check loop is watching it, and
+ * the closing words of a later turn — usually the answer to a message the hub
+ * typed — would overwrite the agent's report. Where a turn end opened the gate
+ * there is no such report, and the later words are ADDED to the earlier ones.
+ *
  * Returns true when the run was closed here.
  */
 export async function finishByTurnEnd(runId, source) {
@@ -1025,7 +1083,8 @@ export async function finishByTurnEnd(runId, source) {
   if (!run || run.status !== 'running') return false
   if (!getHarness(run.harness)?.turnEndsRun) return false
   const state = run.harness === 'cursor' ? transcriptState(run) : null
-  const note = `_(Freilauf closed this run: the agent ended its turn without calling \`fl-report done\` `
+  if (run.finish_state) { addClosingWords(run, state?.lastAnswer); return false }
+  const note = `${CLOSED_BY_TURN_END} `
     + `— noticed via ${source}. The text above is the agent's own closing message`
     + `${state?.lastAnswer ? '' : ', which the transcript did not yield'}.)_`
   const text = [state?.lastAnswer, note].filter(Boolean).join('\n\n')
@@ -1107,6 +1166,7 @@ async function handleFollowUp(run, body, via) {
     detectorLog(runId, { art: 'verworfen', grund: 'hook report from a foreign claude session (a process the agent spawned)', kind, session: body.session_id })
     return { ok: true, message: null }
   }
+  if (droppedSubagentHook(run, kind, body)) return { ok: true, message: null }
   // The agent of a follow-up in the gate is gone — the escalation, as for a
   // first report. Every other hook on a finished run is what it always was: nothing.
   if (['_exit', '_pane_died'].includes(kind)) {
