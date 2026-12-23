@@ -2833,6 +2833,13 @@ try {
       isTrue(!!r.followup_since, 'the commission is still open')
       const sinceMin = (Date.now() - Date.parse(r.followup_since.replace(' ', 'T') + 'Z')) / 60_000
       isTrue(sinceMin > 21 && sinceMin < 24, `the follow-up clock lost the downtime after the last activity (${sinceMin.toFixed(1)})`)
+      // The resumed CLI's own prompt hook reports the continuation the hub wrote.
+      const continuation = readFileSync(join(SB, 'runs', f, 'resume-prompt.md'), 'utf8')
+      const startedBefore = ereignisse(f).filter(k => k === 'followup_started').length
+      await fetch(`${BASE}/api/runs/${f}/report`, { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: '_working', source: 'prompt', prompt_head: continuation.replace(/\s+/g, ' ').slice(0, 120) }) })
+      equal(lauf(f).followup_since, r.followup_since, 'which is nobody\'s instruction: the clock stays')
+      equal(ereignisse(f).filter(k => k === 'followup_started').length, startedBefore, 'and no follow-up is started')
       contains(readFileSync(join(SB, 'runs', f, 'resume-prompt.md'), 'utf8'), 'follow-up report',
         'the agent is told its report is a follow-up report')
       isFalse(ereignisse(idle.runId).includes('session_lost'), 'the idle finished run is not brought back by itself')
@@ -6680,6 +6687,103 @@ echo "SCHWARM_DROSSEL result=OK gleichzeitig=$3"
     equal(lauf(l.id).status, 'done', 'and closed')
   })
 
+  // Run 9474a0a9, replayed: a cursor run whose subagent's hook closed it early
+  // and whose queue handed the hub's own messages over after the merge.
+  /** One hook call the way cursor makes it: the payload on stdin of the real fl-report. */
+  const cursorHook = (runId, args, payload) => new Promise((resolve) => {
+    const p = execFile(FL_REPORT_REPO, args, { env: { ...process.env, FL_RUN_ID: runId, FL_HUB_URL: BASE } },
+      (err, stdout, stderr) => resolve({ ok: !err, stdout, stderr }))
+    p.stdin.end(JSON.stringify(payload))
+  })
+  const ROOT_FILE = '/h/.grok/agent-host/projects/p/agent-transcripts/root/root.jsonl'
+  const SUB_FILE = '/h/.grok/agent-host/projects/p/agent-transcripts/root/subagents/sub/sub.jsonl'
+  const submit = (runId, prompt) => cursorHook(runId, ['_working', 'prompt'],
+    { hook_event_name: 'beforeSubmitPrompt', session_id: 'root', transcript_path: ROOT_FILE, prompt })
+  const stop = (runId, file = ROOT_FILE) => cursorHook(runId, ['_turn_end'],
+    { hook_event_name: 'stop', session_id: file === SUB_FILE ? 'sub' : 'root', transcript_path: file, status: 'completed' })
+  const countOf = (runId, kind) => ereignisse(runId).filter(k => k === kind).length
+
+  let LATE = null
+  await check('cursor: a subagent\'s turn end is not the run\'s', async () => {
+    LATE = await mergeRun({ harness: 'cursor', branch_mode: 'keiner' })
+    writeFileSync(join(LATE.wt, 'late-one.txt'), 'not committed yet\n')
+    isTrue((await stop(LATE.id, SUB_FILE)).ok, 'the hook is accepted')
+    equal(lauf(LATE.id).finish_state, null, 'the gate was not entered')
+    equal(lauf(LATE.id).status, 'running', 'the run goes on')
+    equal(countOf(LATE.id, 'turn_end'), 0, 'and no turn end is on record')
+  })
+
+  await check('the gate\'s "commit first" goes out once, however the file list changes', async () => {
+    isTrue((await stop(LATE.id)).ok, 'the agent\'s own turn ends')
+    equal(lauf(LATE.id).finish_state, 'awaiting_commit', 'now the gate asks for the commit')
+    equal(countOf(LATE.id, 'finish_message_sent'), 1, 'typed into the session')
+    await waitFor(async () => (await sh('tmux', ['capture-pane', '-p', '-J', '-S', '-200', '-t', `=${lauf(LATE.id).tmux_session}:`]))
+      .stdout.includes('[agent saw] <freilauf-hub> Freilauf: report received'), { what: 'the tag in front of the message', timeoutMs: 8000 })
+    // The loop runs in THIS process and has its own memory of what was sent, so
+    // its first pass repeats the message; what counts is that a longer list does not.
+    await integrate.integrateTick(Date.now() + 60_000)
+    const sent = countOf(LATE.id, 'finish_message_sent')
+    for (const f of ['late-two.txt', 'late-three.txt']) {
+      writeFileSync(join(LATE.wt, f), 'one more\n')
+      await integrate.integrateTick(Date.now() + 120_000)
+    }
+    equal(countOf(LATE.id, 'finish_message_sent'), sent, 'two more files, no further copy')
+  })
+
+  await check('a turn that ends inside the gate does not overwrite the agent\'s report', async () => {
+    // A turn end opened the gate, so the report is the agent's closing words so
+    // far; those of a later turn are added, not dropped and not put in their place.
+    for (const words of ['first closing words', 'the summary that came later']) {
+      writeTranscript(LATE.id, [JSON.stringify({ role: 'assistant', message: { content: [{ type: 'text', text: words }] } })])
+      await stop(LATE.id)
+    }
+    contains(lauf(LATE.id).report_md, 'first closing words', 'the earlier words are still there')
+    contains(lauf(LATE.id).report_md, 'the summary that came later', 'and so are the later ones')
+    await sendReport(LATE.id, { kind: 'done', text: 'the real report' })
+    equal(lauf(LATE.id).report_md, 'the real report', 'reported')
+    await stop(LATE.id)
+    equal(lauf(LATE.id).report_md, 'the real report', 'and it stays')
+    equal(countOf(LATE.id, 'turn_end_finished'), 1, 'the gate is not entered a second time')
+  })
+
+  await check('several of the hub\'s own messages submitted after the merge open no follow-up; a person\'s line opens exactly one', async () => {
+    await g(LATE.wt, 'add', '-A')
+    await g(LATE.wt, '-c', 'user.email=e2e@test.local', '-c', 'user.name=E2E', 'commit', '-qm', 'E2E: late messages')
+    await integrate.integrateTick(Date.now() + 180_000)
+    await waitFor(() => lauf(LATE.id).merge_status === 'merged', { what: 'merged', timeoutMs: 30_000 })
+    const m1 = integrate.fill(integrate.M1, { files: '  a.txt\n  b.txt', report_file: '/r.md', timeout: 15 })
+    const m3 = integrate.fill(integrate.M3, { base: 'main' })
+    const m5 = integrate.fill(integrate.M5B, { base: 'main', title: 't', sha7: 'abc1234', n: 1 })
+    for (const text of [m1, m1, m1, m5, m3]) {
+      isTrue((await submit(LATE.id, `<freilauf-hub> ${text}`)).ok, 'the queue hands one over')
+      equal(lauf(LATE.id).agent_state, 'working', 'the agent does take a turn for it')
+      await stop(LATE.id)
+    }
+    equal(countOf(LATE.id, 'followup_started'), 0, 'nobody commissioned anything')
+    equal(lauf(LATE.id).followup_since, null, 'and the run is simply done')
+
+    await submit(LATE.id, 'Please also update the README.')
+    equal(countOf(LATE.id, 'followup_started'), 1, 'a person did')
+    isTrue(!!lauf(LATE.id).followup_since, 'the commission is open')
+    db.prepare(`UPDATE runs SET followup_since='2026-01-01 00:00:00' WHERE id=?`).run(LATE.id)
+    await submit(LATE.id, `<freilauf-hub> ${m1}`)
+    equal(lauf(LATE.id).followup_since, '2026-01-01 00:00:00', 'one more late message does not restart its clock')
+    equal(countOf(LATE.id, 'followup_started'), 1, 'exactly one')
+    await postForm(`/api/runs/${LATE.id}/kill`, {})
+  })
+
+  await check('hermes nests the submitted text, and fl-report finds it there', async () => {
+    const l = await mergeRun({ branch_mode: 'keiner' })
+    db.prepare(`UPDATE runs SET status='done', ended_at=datetime('now') WHERE id=?`).run(l.id)
+    const pre = (user_message) => cursorHook(l.id, ['_working', 'prompt'],
+      { hook_event_name: 'pre_llm_call', tool_name: null, session_id: '', extra: { user_message } })
+    await pre('<freilauf-hub> Freilauf: FYI — main has moved')
+    equal(countOf(l.id, 'followup_started'), 0, 'the hub\'s own line')
+    await pre('and now the docs')
+    equal(countOf(l.id, 'followup_started'), 1, 'a person\'s')
+    await postForm(`/api/runs/${l.id}/kill`, {})
+  })
+
   await check('under hub, "no branch" no longer promises throwaway work', async () => {
     const l = await mergeRun({ branch_mode: 'keiner' })
     const prompt = readFileSync(join(SB, 'runs', l.id, 'prompt.md'), 'utf8')
@@ -9235,7 +9339,7 @@ export default {
       await reportTo(F2, { kind: '_working', source: 'prompt', prompt_head: '<freilauf-supervisor> From the supervisor of this Freilauf hub' })
       equal(kinds(F2, 'followup_started'), 1, 'the echo with a head opens no second commission')
       equal(lauf(F2).nudge_typed_at, null, 'and spends the window')
-      // cursor and hermes: the prompt hook carries no head.
+      // A prompt hook that carries no head.
       equal((await supervise(SUP, ['nudge', shortIdOf(F2), 'And the changelog date, please.'])).code, 0, 'a second nudge')
       equal(evPayloads(F2, 'followup_started').at(-1)?.via, 'supervisor', 'restarts the commission as the supervisor\'s')
       await reportTo(F2, { kind: '_working', source: 'prompt' })

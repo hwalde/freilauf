@@ -32,7 +32,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { join, resolve as resolvePath } from 'node:path'
 import { homedir } from 'node:os'
 import db, { getRepo, getRun, addEvent, getSetting } from './db.mjs'
-import { RUNS_DIR, shortId, sh, sendToSession, parseDbUtc } from './util.mjs'
+import { RUNS_DIR, shortId, sh, sendHubMessage, parseDbUtc } from './util.mjs'
 import { harnessOwnedPaths, applyExtras } from './runner.mjs'
 import { notifyRun, doneText, completeFollowUp } from './reports.mjs'
 import { reportIncident, openIncidentsOf, dismissIncident } from './incidents.mjs'
@@ -350,7 +350,7 @@ export function decidePush({ ahead, behind }) {
 const fetchedAt = new Map()      // repoId → ms of the last `git fetch origin`
 const lastTip = new Map()        // runId → the tip the conflict dry run last saw
 const nextCheckAt = new Map()    // runId → ms
-const lastMessage = new Map()    // runId → { key, ms } — the cursor loop guard
+const lastMessage = new Map()    // runId → { key, ms } — the repeat guard, see deliver()
 const chains = new Map()         // repoId → Promise (the serial integration queue)
 const queued = new Set()         // runIds currently in a chain
 const pushFails = new Map()      // runId → consecutive non-conflict push failures
@@ -689,21 +689,27 @@ async function messageFor(run, repo, result) {
  * detection) has no such call to answer, so the text is typed into the tmux
  * session instead.
  *
- * The guard is for cursor: `finishByTurnEnd()` fires at EVERY turn end of a
- * running cursor run, so an injected M1 would be answered by cursor working,
- * ending its turn, and the hub injecting M1 again — forever. The same message
- * therefore only goes out again when the state changed or two minutes passed.
+ * The check loop comes by every few seconds and would type the same message each
+ * time, so it only goes out again when `key` changed or two minutes passed. An
+ * answer that travelled over HTTP counts: the agent has it, and typing it a
+ * second later would only queue a stale copy. The commit request's key names no
+ * files: the list changes with every file a busy agent writes, and each change
+ * sent another copy into its queue. A conflict's key names the tip, because the
+ * loop reports each tip once and a message held back there never comes again.
  */
 async function deliver(run, message, via, key) {
   if (!message) return false
-  if (via === 'http') return false                    // the caller returns it
+  if (via === 'http') {                               // the caller returns it
+    lastMessage.set(run.id, { key, ms: Date.now() })
+    return false
+  }
   if (!run.tmux_session || run.tmux_closed_at) return false
   if (via === 'internal') {
     const last = lastMessage.get(run.id)
     if (last && last.key === key && Date.now() - last.ms < 120_000) return false
   }
   lastMessage.set(run.id, { key, ms: Date.now() })
-  await sendToSession(run.tmux_session, message)
+  await sendHubMessage(run.tmux_session, message)
   addEvent(run.id, 'finish_message_sent', { via })
   return true
 }
@@ -767,7 +773,7 @@ async function finishKept(run, repo, via) {
       files: formatFiles(dirty), report_file: reportFile(run.id),
       timeout: repo.finish_timeout_min ?? 15,
     })
-    await deliver(run, message, via, `awaiting_commit:${dirty.join(',')}`)
+    await deliver(run, message, via, 'awaiting_commit')
     scheduleNext(run)
     return { hold: true, message }
   }
@@ -803,7 +809,7 @@ async function applyCheckResult(run, repo, result, via) {
       setFinishState(run.id, 'awaiting_commit')
       if (changed || via === 'http') addEvent(run.id, 'finish_dirty', { files: result.files.slice(0, 30) })
       const message = await messageFor(run, repo, result)
-      await deliver(run, message, via, `awaiting_commit:${result.files.join(',')}`)
+      await deliver(run, message, via, 'awaiting_commit')
       scheduleNext(run)
       return { hold: true, message }
     }
@@ -811,7 +817,7 @@ async function applyCheckResult(run, repo, result, via) {
       setFinishState(run.id, 'awaiting_merge')
       if (changed || via === 'http') addEvent(run.id, 'finish_conflict', { files: result.files.slice(0, 30) })
       const message = result.stale ? null : await messageFor(run, repo, result)
-      await deliver(run, message, via, `awaiting_merge:${result.files.join(',')}`)
+      await deliver(run, message, via, `awaiting_merge:${result.tip}:${result.files.join(',')}`)
       scheduleNext(run)
       return { hold: true, message }
     }
@@ -1505,7 +1511,7 @@ async function backToConflict(runId, repo, reason) {
   await deliver(fresh, fill(M2, {
     base: repo.base_branch, files: formatFiles(dry.files ?? []),
     report_file: reportFile(runId), landed_runs: await landedRuns(repo, fresh),
-  }), 'internal', `awaiting_merge:${(dry.files ?? []).join(',')}`)
+  }), 'internal', `awaiting_merge:${tip}:${(dry.files ?? []).join(',')}`)
   scheduleNext(fresh)
 }
 
@@ -1645,9 +1651,9 @@ async function notifyBaseMoved(repo, mergedRun, { files, mergedSha }) {
         base: repo.base_branch, title: mergedRun.title ?? shortId(mergedRun.id),
         sha7: String(mergedSha).slice(0, 7), n: changed.size,
       })
-    // sendToSession() directly and NOT actions.sendToRun(): the latter switches
+    // sendHubMessage() directly and NOT actions.sendToRun(): the latter switches
     // a help call back to 'running', and this message is not an answer.
-    const r = await sendToSession(other.tmux_session, text)
+    const r = await sendHubMessage(other.tmux_session, text)
     if (!r.ok) continue
     ids.push(other.id)
     if (overlap.length) urgentIds.push(other.id)

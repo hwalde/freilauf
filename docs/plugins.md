@@ -329,8 +329,9 @@ and does without.
 | `pulseTargets` | object | extra pulse targets `{id: {url, okStatus[]}}` beyond the provider plugins (claude contributes `anthropic`) |
 | `logPatterns` | `[{typ, re}]` | narrow regexes for the pipe-pane log scan; `typ` ∈ `INCIDENT_TYPES` from `detect.mjs` |
 | `turnEndsRun` | boolean (optional) | `true` = the end of a turn ends the RUN (`_turn_end` → `finishByTurnEnd()` in `reports.mjs`). Set it when the CLI keeps running after the work is done, so neither `_pane_died` nor `_exit` will ever come — cursor's TUI does exactly that |
+| `subagentHook(body)` | fn → boolean (optional) | `true` = this hook report came from one of the agent's subagents and is dropped. Only for a CLI that fires the main conversation's event for a subagent too; `body` is the report, with `session_id` and `transcript_path` where the hook's JSON had them. cursor recognises the transcript's directory |
 | `hookFiles({ccReport})` | fn (optional) | files the hub writes into the workspace before the start: `[{path, content}]`, `path` relative to the worktree. `ccReport` is the absolute path of `fl-report` — hook commands must not depend on `PATH`. An existing file is never overwritten, and `harnessOwnedPaths()` keeps these paths out of the worktree cleanup's dirty check |
-| `goal` | `{max, command(condition), typed?}` (optional) | this CLI takes a SECOND prompt, one that says when the run is done — claude's `/goal <condition>`. `max` is the longest condition it accepts, `command()` builds the line. Presence is the whole capability check: the form shows the goal field only for these harnesses (`harnessesWithGoal()`), and `server/goal.mjs` types the line into the session after the start, because a slash command has no CLI flag. `typed` is the prefix that must arrive as **keystrokes** rather than as a paste — declare it whenever the CLI reads a command differently from pasted text: claude collapses a bracketed paste over 800 characters into a `[Pasted text #n]` placeholder, and a placeholder is never parsed as a slash command, so a long condition sent in one paste was submitted as an ordinary message and no goal was set. The prefix must really begin `command()`'s output; where it does not, the whole line is pasted as before |
+| `goal` | `{max, command(condition), typed?}` (optional) | this CLI takes a SECOND prompt, one that says when the run is done — claude's `/goal <condition>`. `max` is the longest condition it accepts, `command()` builds the line. Presence is the whole capability check: the form shows the goal field only for these harnesses (`harnessesWithGoal()`), and `server/goal.mjs` types the line into the session after the start, because a slash command has no CLI flag. `typed` is the prefix that must arrive as **keystrokes** rather than as a paste — declare it whenever the CLI reads a command differently from pasted text: claude collapses a bracketed paste over 800 characters into a `[Pasted text #n]` placeholder, and a placeholder is never parsed as a slash command, so a long condition sent in one paste was submitted as an ordinary message and no goal was set. The prefix must really begin `command()`'s output; where it does not, the whole line is pasted as before. `echoes(condition)` (optional) lists the forms in which this CLI's own prompt hook reports the goal line back, so the hub does not read it as a person's instruction |
 | `skills` | `{user: string[], project: string[]}` (optional) | where this coding agent looks for **agent skills**, user level and project level separately. `~` is allowed in the user paths; the project paths are relative to a workspace root. `server/skills.mjs` installs the hub's own skills into the smallest set of user directories that covers every configured coding agent — see "Where a coding agent looks for skills" below. Absent = this coding agent has no skill mechanism the hub knows about, and it is skipped without comment |
 | `attention` | `{source, note?}` (optional) | HOW this coding agent tells the hub whether it is working or waiting for input — `source` names the channel (`'settings'`, `'hookFiles'`, `'plugin'`, `'config'`, or your own word), `note` the events wired. A declaration, not a mechanism: the mechanism is the two report kinds `fl-report _working` / `fl-report _waiting` (plus `_turn_end`), see "Attention: working or waiting for input" below. The Plugins page prints the declaration, and prints its absence, because a coding agent without it never reads "waiting for input" and nothing else says why |
 | `promptRules` | string (optional) | extra prompt lines for this harness, appended to the platform rules by `platformSuffix()` — also to a custom template from the settings, because they describe the machine, not the operator's house rules |
@@ -506,9 +507,10 @@ A CLI writes into its own session too: Claude Code injects a
 finishes, and every one of them fires `UserPromptSubmit`. So a hook that
 carries the submitted text should pass its start along as `prompt_head` (a
 hook that has no text simply omits it — absent means "unknown", which the hub
-reads as a person, the way it always worked). `bin/fl-report` does this for
-claude out of the hook's own `prompt` field, bounded to 120 single-line
-characters; the hub matches the head against the blocks a harness is known to
+reads as a person, the way it always worked). `bin/fl-report` does this out
+of the hook JSON's `prompt` field (claude, cursor) or `extra.user_message`
+(hermes), bounded to 120 single-line characters, with the full length as
+`prompt_len`; the hub matches the head against the blocks a harness is known to
 inject (`injectedSubmission()` in reports.mjs), renames the source to
 `injected` once (`attentionSource()`), and from there every rule downstream is
 unchanged — such a line opens no commission at ANY distance from the report,
@@ -518,8 +520,13 @@ The hub also types into a session itself, for a supervisor's nudge, and has
 already done what that line means. Its echo is read as source `supervisor`
 (`submissionKind()`): by the tag `<freilauf-supervisor>` the hub types first
 when a head is passed, and — for a hook without a head — by the moment of
-typing, once, within 30 seconds. A plugin needs to do nothing for this beyond
-passing `prompt_head` where its hook has the text.
+typing, once, within 30 seconds. Every other message the hub types starts with
+the typed tag `<freilauf-hub>` and is read as source `hub`: no commission, no
+restarted clock, no answered help call, however late the CLI submits it. (Not on
+opencode: its `busy` carries no text, so only the grace window applies.) That
+works by the text alone, so a hook that says `prompt` without a `prompt_head`
+turns the hub's own messages into follow-ups. A plugin needs to do nothing for
+either beyond passing `prompt_head` where its hook has the text.
 
 Four rules, and each of them was measured to go wrong otherwise:
 
@@ -530,8 +537,9 @@ Four rules, and each of them was measured to go wrong otherwise:
    with the main session's id, even for a background helper. A "waiting"
    reported off any of those says the run waits for a human while it is busy.
    Ask the CLI which session is the root (`client.session.get(...).parentID`
-   in opencode's plugin API) or hook only the events of the main
-   conversation.
+   in opencode's plugin API), hook only the events of the main
+   conversation, or declare `subagentHook` where the CLI fires the same event
+   for both (cursor's `stop`).
 2. **Report changes, not ticks.** A hook that fires on every tool call is
    fine — `noteAgentState()` writes nothing when the state is unchanged — but
    every call is a process. Keep a last-state variable where you can, and
@@ -547,7 +555,8 @@ Four rules, and each of them was measured to go wrong otherwise:
    put a message into the conversation itself — a background task finishing, a
    scheduled continuation, a queued reminder — that event fires the same hook,
    and `prompt_head` is what tells the two apart. Measured on claude, twice, on
-   two different runs; nobody has yet asked the question of cursor or hermes.
+   two different runs. cursor (2.0.25) fires no prompt hook for a turn it wakes
+   up for by itself, only `stop`; nobody has yet asked the question of hermes.
 
 How the four built-ins wire it, measured 2026-09-05 (claude 2.1.261, cursor
 2026.08.25, opencode 1.18.29, hermes 0.21.0): claude `UserPromptSubmit` → `_working prompt`,

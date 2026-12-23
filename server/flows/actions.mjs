@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import db, { addEvent, getRun } from '../db.mjs'
-import { RUNS_DIR, sh, sendToSession, shortId, tailText } from '../util.mjs'
+import { RUNS_DIR, sh, sendHubMessage, shortId, tailText } from '../util.mjs'
 import { terminalText } from '../detect.mjs'
 // Imported under a different name: the api object below has a method called
 // `notify` too, and one of the two reading as the other is a trap worth a line.
@@ -160,7 +160,7 @@ export const actions = {
 
   async sendToRun(run, text) {
     if (!run.tmux_session) return { ok: false }
-    const r = await sendToSession(run.tmux_session, text)
+    const r = await sendHubMessage(run.tmux_session, text)
     if (r.ok) {
       db.prepare(`UPDATE runs SET last_activity_at=datetime('now') WHERE id=?`).run(run.id)
       if (run.status === 'waiting_help') {

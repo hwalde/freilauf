@@ -16,6 +16,25 @@ day at the top — the same shape a Keep-a-Changelog release section has, with t
 date doing the work the version number does elsewhere. A day with no section is
 a day on which nothing was released.
 
+## 2026-12-23
+
+### Fixed
+
+- **Freilauf's own messages no longer open follow-ups.** A message Freilauf typed
+  into a busy session (commit first, merging now, main has moved, a run's goal)
+  could be read by the agent only after the merge and then counted as a new
+  instruction from you, so a finished run stood at "waiting for input". Such
+  messages now start with `<freilauf-hub>` and are recognised however late they
+  arrive; what you type still opens a follow-up. Seen with Cursor and Claude.
+- **A Cursor subagent that finishes no longer ends the run.** The end of its turn
+  could be taken for the end of the run, which was then merged while the main agent
+  was still working.
+- A follow-up that Freilauf resumes after a lost session keeps its clock.
+- A Cursor agent's report is no longer replaced by its closing words from a later
+  turn while the merge is under way.
+- The request to commit leftover files is sent once every two minutes at most, not
+  again each time the list of files changes.
+
 ## 2026-12-22
 
 ### Fixed

@@ -1297,8 +1297,8 @@ export async function sandboxDeny(run, host) {
   if (!clean) return { ok: false, error: t('sandbox.page.err_host_missing') }
   const text = t('sandbox.page.deny_message', { host: clean })
   if (run.tmux_session) {
-    const { sendToSession } = await import('../util.mjs')
-    try { await sendToSession(run.tmux_session, text) } catch {}
+    const { sendHubMessage } = await import('../util.mjs')
+    try { await sendHubMessage(run.tmux_session, text) } catch {}
   }
   addEvent(run.id, 'sandbox:policy_changed', { by: 'user', denied: [clean] })
   return { ok: true, text }

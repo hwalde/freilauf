@@ -82,7 +82,10 @@ change are in `AGENTS.md`.
   (`setsid -f`). `SessionEnd` is awaited.
 - A bracketed paste over 800 characters becomes a `[Pasted text #n]`
   placeholder, never parsed as a slash command; type the command word, paste
-  the argument.
+  the argument. The prompt hook gets the text, wrapped in `<pasted_content id=…>`:
+  whatever has to lead the line must be typed, not pasted.
+- `/goal <x>` reaches the prompt hook as typed in an idle session and as
+  `Goal set: <x>` when it was queued behind a turn.
 - `--resume <id>` without a prompt waits for input in every permission mode;
   with a prompt it continues.
 - `--session-id <id>` refuses an id whose transcript exists ("Session ID … is
@@ -172,6 +175,15 @@ change are in `AGENTS.md`.
   endpoint.
 - The TUI stays at "Add a follow-up" forever; the end is the `stop` hook or
   `turn_ended` in the transcript.
+- `stop` also fires for a subagent (2.0.25): its Task turn ends in `subagentStop`,
+  but a turn it wakes up for when its background command finishes ends in `stop`,
+  while the main agent works on. Only `transcript_path` (`…/subagents/…`) and the
+  session id differ.
+- The main agent's `stop` also fires while a background command of its own still
+  runs, and again after the turn it wakes up for; nothing in the payload says so.
+- A message sent while the agent works is queued, and `beforeSubmitPrompt` fires
+  only when its turn starts; the payload carries the whole text, long pastes
+  included.
 - The bracket syntax `model[effort=…]` is model-dependent; only a flat id from
   `cursor-agent models` is reliable; effort is part of the id.
 - Cursor reads `CLAUDE.md`, `.claude/skills`, `.claude/agents`, settings and

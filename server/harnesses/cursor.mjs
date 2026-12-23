@@ -257,6 +257,15 @@ const plugin = {
   turnEndsRun: true,
 
   /**
+   * Did this hook fire for a subagent? A subagent's Task turn ends in
+   * `subagentStop`, but a turn it wakes up for by itself — a background command
+   * of its finished — ends in the plain `stop` entry (measured with 2.0.25).
+   * Only the payload's `transcript_path` tells: a subagent's lies in the
+   * `subagents` directory of the conversation it belongs to.
+   */
+  subagentHook: (body) => /\/agent-transcripts\/[^/]+\/subagents\//.test(String(body?.transcript_path ?? '')),
+
+  /**
    * Hook files the hub writes into the worktree before the start (runner.mjs).
    * cursor reads <workspace>/.cursor/hooks.json; the format is one flat list of
    * { command } objects per event — NOT claude's { matcher, hooks: [...] } shape.
@@ -270,10 +279,12 @@ const plugin = {
    * claude's StopFailure).
    *
    * 'beforeSubmitPrompt' is the agent's attention (docs/plugins.md,
-   * "Attention"): measured with 2026.08.25, it fires for the launch prompt and
-   * for every follow-up typed into the TUI at "→ Add a follow-up", with the
-   * prompt in its payload, and the stop hook then fires again at the end of
-   * that turn. A hook that prints nothing lets the prompt through.
+   * "Attention"): measured with 2026.08.25 and 2.0.25 (Grok Build), it fires for
+   * the launch prompt and for every follow-up typed into the TUI at "→ Add a
+   * follow-up", with the whole prompt in its payload, and the stop hook then
+   * fires again at the end of that turn. A message sent while the agent works is
+   * queued and fires it when its own turn starts, minutes later if need be. A
+   * hook that prints nothing lets the prompt through.
    */
   hookFiles({ flReport }) {
     const cmd = (...args) => `${flReport} ${args.join(' ')}`

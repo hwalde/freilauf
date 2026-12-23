@@ -103,7 +103,7 @@ Steps never touch the database or tmux themselves — everything goes through
 
 | type | does |
 |---|---|
-| `send_message` | types a text into the tmux session of target runs (bracketed paste + Enter, same as the detail page) |
+| `send_message` | types a text into the tmux session of target runs (bracketed paste + Enter), behind the hub's tag `<freilauf-hub>` unless it begins with a slash command |
 | `start_agent` | `startForAgent(agent, promptExtra)` — quota gate applies; `wait` suspends until the run ends. A **switched-off agent is not started** (see below), and neither is a **supervisor agent** (only the hub starts one; `actions.startAgent()` answers `supervisor: true`): without `wait` the step reports `skipped` and its output carries `skipped: true`; with `wait` it fails, because there is no outcome to hand on |
 | `start_single_run` | the same `startRun(def, …)` the run form uses — quota gate applies. Its property fields ARE the run definition (`RUN_DEF_FLOW_FIELDS` from `server/run-def.mjs`), so a field cannot exist in the form and be missing here |
 | `kill_run` | kills the tmux session of target runs, marks them aborted |
@@ -413,7 +413,8 @@ a settings row.
    back, carried through `defFromAgent`/`saveAgent`/`createRun` like `skills`.
    The two columns (`agents.flows`, `runs.flows`) sit in `server/db.mjs`.
 
-Plus `util.sendToSession()` (shared with the run detail page's message form).
+Plus `util.sendHubMessage()` (every message the hub types for itself; the run
+detail page's form sends a person's text and uses `sendToSession()`).
 
 ## Designer page (`public/flows.js`)
 

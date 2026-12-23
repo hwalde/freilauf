@@ -217,6 +217,9 @@ const plugin = {
     max: 4000,
     command: (condition) => `/goal ${condition}`,
     typed: '/goal ',
+    // How the UserPromptSubmit hook names it: as typed into an idle session,
+    // reworded when it waited in the queue of a busy one (measured on both).
+    echoes: (condition) => [`/goal ${condition}`, `Goal set: ${condition}`],
   },
 
   /**

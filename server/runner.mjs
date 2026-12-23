@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync, cpSync, symlinkSync, ex
 import { join, resolve, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import db, { getRepo, addEvent } from './db.mjs'
-import { RUNS_DIR, WORKTREES_DIR, shortId, sh, parseDbUtc, stripGitProgress } from './util.mjs'
+import { RUNS_DIR, WORKTREES_DIR, shortId, sh, parseDbUtc, stripGitProgress, HUB_TAG } from './util.mjs'
 import { claudeQuota, sevenForRun } from './quota.mjs'
 import { skillPromptZusatz, zusaetzeDir } from './zusaetze.mjs'
 import { deliverGoal } from './goal.mjs'
@@ -1587,6 +1587,9 @@ export async function launchRun(runId) {
       text = offload.prompt
       writeFileSync(join(runDir, 'handover-prompt.md'), [h.task, h.platform].join('\n\n'), { mode: 0o600 })
     }
+    // The hub's own words unless the operator asked: tagged, so the prompt hook's
+    // echo does not read as a person's instruction and restart a follow-up's clock.
+    if (!operator) text = `<${HUB_TAG}> ${text}`
     promptFile = join(runDir, RESUME_PROMPT_FILE)
     writeFileSync(promptFile, text, { mode: 0o600 })
   } else {
