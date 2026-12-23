@@ -1764,7 +1764,7 @@ try {
   })
 
   await check('a hook of one of cursor\'s subagents is told apart by its transcript', () => {
-    const root = '/home/u/.grok/agent-host/projects/p/agent-transcripts/7c493ea7'
+    const root = '/home/x/.grok/agent-host/projects/p/agent-transcripts/7c493ea7'
     isTrue(HP.cursor.subagentHook({ transcript_path: `${root}/subagents/ebf7e48e/ebf7e48e.jsonl` }), 'a subagent')
     isFalse(HP.cursor.subagentHook({ transcript_path: `${root}/7c493ea7.jsonl` }), 'the run\'s own conversation')
     isFalse(HP.cursor.subagentHook({ transcript_path: '/w/subagents/agent-transcripts/a/a.jsonl' }), 'a project folder of that name')
