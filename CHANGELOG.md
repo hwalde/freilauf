@@ -30,7 +30,9 @@ a day on which nothing was released.
 - **The Cursor usage gate.** Freilauf no longer holds back Cursor runs: Cursor
   refuses calls itself when nothing is left, while the gate also stopped runs that
   would have worked. Its two settings are gone; Cursor runs that were waiting behind
-  it start by themselves.
+  it start by themselves. The same holds for any installed agent plugin that runs on
+  its own subscription and declares no gate: it used to be measured against the
+  OpenRouter balance.
 
 ### Fixed
 

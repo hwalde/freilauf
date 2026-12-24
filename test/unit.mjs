@@ -3402,7 +3402,7 @@ print(json.dumps([m.body_from_row(dict(row, supervisor=1)), m.body_from_row(dict
         displayMessage: "You've hit your usage limit",
         planUsage: {
           totalSpend: 2300, includedSpend: 2000, bonusSpend: 300, limit: 2000,
-          autoPercentUsed: 0, apiPercentUsed: 100, totalPercentUsed: 4.0888888888888895,
+          autoPercentUsed: 0, apiPercentUsed: 100, totalPercentUsed: 4.09,
         },
       },
     })
@@ -3429,9 +3429,28 @@ print(json.dumps([m.body_from_row(dict(row, supervisor=1)), m.body_from_row(dict
     equal(c.credit_total_usd, 25, 'granted')
     equal(c.credit_pct, 60, 'used share, like the other bars')
     equal(cursorCredit({ hasCreditGrants: true, creditBalanceCents: '0', totalCents: '2500' }).credit_pct, 100, 'spent')
+    equal(cursorCredit({ hasCreditGrants: true, totalCents: '2500', usedCents: '2500' }).credit_remaining_usd, 0, 'an omitted zero balance')
     isTrue(cursorCredit(null) === null, 'no answer')
     isTrue(cursorCredit({ hasCreditGrants: false }) === null, 'no grant')
     isTrue(cursorCredit({ hasCreditGrants: true, totalCents: '2500' }) === null, 'no balance is unknown, not 0')
+  })
+  await check('cursor row: one bar per pool, the credit, and what keeps a full pool running', async () => {
+    const { cursorUsageRow } = await import('../server/pages.mjs')
+    const { t } = await import('../server/i18n.mjs')
+    const row = (data) => cursorUsageRow({ label: 'Cursor CLI', data: { kind: 'cursor', plan: 'pro', ...data } })
+    const bars = (html) => html.split('class="track"').length - 1
+    const credit = { credit_total_usd: 25, credit_remaining_usd: 10, credit_pct: 60 }
+    const on = t('usage.cursor_on_credit')
+    const full = row({ auto_pct: 0, api_pct: 100, total_pct: 4.1, pct: 100, ...credit })
+    equal(bars(full), 3, 'Auto, API and credit')
+    contains(full, on, 'a full API pool with credit left says it goes on')
+    const spent = row({ auto_pct: 0, api_pct: 100, pct: 100, ...credit, credit_remaining_usd: 0, credit_pct: 100 })
+    isFalse(spent.includes(on), 'spent credit carries nothing on')
+    const none = row({ auto_pct: 0, api_pct: 100, pct: 100 })
+    equal(bars(none), 2, 'no grant, no credit bar')
+    isFalse(none.includes(on), 'and no claim about one')
+    equal(bars(row({ auto_pct: null, api_pct: null, pct: 7, ...credit })), 2, 'only the total reported: it and the credit')
+    contains(row({ auto_pct: null, api_pct: null, pct: null }), t('usage.unavailable'), 'nothing reported')
   })
   await check('Grok Build as cursor-agent: its model list, its login store, its hook switch', async () => {
     const { readCursorLogin } = await import('../server/harnesses/cursor.mjs')

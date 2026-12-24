@@ -459,11 +459,10 @@ export async function balanceGateBlocked(pluginId, {
  * A gate on a SUBSCRIPTION's included usage, as the plugin reports it.
  *
  * The percentage comes from the plugin (`data.pct`, or `pctFrom` when the
- * plugin's answer depends on the run — cursor's Auto vs API buckets). The
- * dollar fallback (`spent_usd / included_usd`) is only for a payload that
- * carries no spending % at all. Recomputing from dollars here is how a
- * cursor bar that Cursor itself throttles at ~64 % API / ~8 % Auto still
- * deferred every start at "100 % of $20".
+ * plugin's answer depends on the run). The dollar fallback
+ * (`spent_usd / included_usd`) is only for a payload that carries no
+ * spending % at all. No built-in plugin gates on this; it is offered to
+ * external ones (docs/plugins.md).
  *
  * Three ways the number can be missing, and all three mean "no signal, do not
  * block": no token, no answer from the account, and no percentage with an

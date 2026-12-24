@@ -78,7 +78,9 @@ export function pctFromCursorMessage(text) {
  */
 export function cursorCredit(grants) {
   const totalC = cents(grants?.totalCents)
-  const leftC = cents(grants?.creditBalanceCents)
+  // A zero may be left out of the answer; the used amount then says the same.
+  const usedC = cents(grants?.usedCents)
+  const leftC = cents(grants?.creditBalanceCents) ?? (totalC != null && usedC != null ? totalC - usedC : null)
   if (!grants?.hasCreditGrants || !totalC || leftC == null) return null
   const left = Math.min(Math.max(0, leftC), totalC)
   return {

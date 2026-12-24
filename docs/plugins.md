@@ -321,7 +321,7 @@ and does without.
 | `descriptionKey` | i18n key (optional) | 1–3 sentences shown on the plugin's card |
 | `credentials` | `[{key, envKeys[], labelKey, helpKey?, required?}]` (optional) | what the operator can configure; see below |
 | `settings` | `SettingField[]` (optional) | operator-configurable fields rendered on the plugin's card |
-| `gate` | `{label?, switchKey?, fields[], check(ctx, values, run)}` (optional) | the budget gate for runs on this coding agent — claude and cursor declare one |
+| `gate` | `{label?, switchKey?, fields[], check(ctx, values, run)}` (optional) | the budget gate for runs on this coding agent — claude declares one; a `subscription` agent without one is never gated |
 | `llm` | `{schema, overhead?, models(ctx), complete(ctx, req)}` (optional) | this coding agent can answer the hub's own questions; see below |
 | `launch` | `{promptMode, args[], interactiveArgs?, resume?, bin?, sessionTag?, installHint?, stderrLog?, submitNudge?, promptFile?}` (optional) | how `bin/fl-start` calls this CLI. **Without it an external coding agent cannot start a run at all**; see "The launch declaration" |
 | `sandbox` | `{supported, image?, domains?, env?, credentials?, seedHome?, stateDirs?, launchOverrides?, innerSandbox?}` (optional) | how this coding agent runs inside a container. **Without it the sandbox is not offered for this coding agent at all** — the same shape as an absent `launch` meaning "cannot start a run"; `sandboxable(id)` is the question the forms ask. Validated by `validateDescriptor()`, and a malformed block is refused rather than dropped; see "The sandbox declaration" |
@@ -1273,8 +1273,9 @@ threshold" field nothing ever read.
 
 **Routing** — what the run draws from decides which gate is asked:
 
-1. the **coding agent's** gate, when it declares one. claude and cursor run on
-   their own subscription and no provider is involved at all.
+1. the **coding agent's** gate, when it declares one. An agent with
+   `subscription: true` stops here either way: no provider is involved, so
+   without a gate (cursor) it is not gated at all.
 2. otherwise the **model provider's** gate — OpenRouter credits, the DeepSeek
    balance. A known provider *without* a gate (opencode-zen reports no balance)
    draws on nothing the hub can meter, and answers `null`.
@@ -1288,7 +1289,7 @@ threshold" field nothing ever read.
 
 ```js
 gate: {
-  label: 'Cursor',            // optional — what the reason line calls this account
+  label: 'Example',           // optional — what the reason line calls this account
   switchKey: 'gate_on',       // optional — the field key of the on/off switch
   fields: [ SettingField, … ],
   async check(ctx, values, run) { … }   // → null (open) | { reason, resets_at? }

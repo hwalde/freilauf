@@ -888,12 +888,12 @@ async function sideRail(repoId) {
     const werte = d.kind === 'claude'
       ? [['5h', d.five], ['7d', d.seven]]
       : d.kind === 'cursor' && (d.auto_pct != null || d.api_pct != null)
-        ? [[t('usage.cursor_auto'), d.auto_pct], [t('usage.cursor_api'), d.api_pct], ['$', d.credit_pct]]
+        ? [[t('usage.cursor_auto'), d.auto_pct], [t('usage.cursor_api'), d.api_pct], ['$', d.credit_pct, t('usage.cursor_credit')]]
         : [[u.harness.slice(0, 3), d.pct]]
-    for (const [kurz, pct] of werte) {
+    for (const [kurz, pct, name = kurz] of werte) {
       if (pct == null) continue
       const klasse = pct >= 90 ? 'r' : pct >= 80 ? 'y' : ''
-      teile.push(`<span class="rail-dot" title="${e(u.label)} ${e(kurz)}: ${e(fmtPercent(pct))}">
+      teile.push(`<span class="rail-dot" title="${e(u.label)} ${e(name)}: ${e(fmtPercent(pct))}">
         <span class="rail-bar ${klasse}"><i style="height:${Math.min(pct, 100)}%"></i></span>
         <span class="rail-label">${e(kurz)}</span></span>`)
     }
@@ -1018,6 +1018,45 @@ ${withTerminal ? '<script src="/static/xterm.js"></script><script src="/static/a
 }
 
 // ---------------- subscription usage panel ----------------
+/** Cursor's row in the usage panel. Pure apart from the clock, exported for the suite. */
+export function cursorUsageRow(u) {
+  const d = u.data
+  // One bar per pool, plus the granted credit when there is some: a full API
+  // pool goes on running on it, and the row has to say so. The total is the
+  // mean of the two pools and stays in the tooltip with the dollars.
+  const money = d.spent_usd != null
+    ? t(d.included_estimated ? 'usage.spent_est'
+      : (d.bonus_usd > 0 ? 'usage.spent_bonus' : 'usage.spent'),
+      {
+        usd: fmtNum(d.spent_usd, { maximumFractionDigits: 2 }),
+        included: fmtNum(d.included_usd, { maximumFractionDigits: 2 }),
+        bonus: fmtNum(d.bonus_usd ?? 0, { maximumFractionDigits: 2 }),
+      })
+    : ''
+  const days = d.cycle_end != null
+    ? Math.max(0, Math.ceil((Date.parse(d.cycle_end) - Date.now()) / 86_400_000)) : null
+  const usd = (v) => fmtNum(v, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  const title = [
+    d.total_pct != null ? t('usage.cursor_total', { pct: fmtPercent(d.total_pct) }) : '', money,
+  ].filter(Boolean).join(' · ')
+  const onCredit = d.api_pct >= 100 && d.credit_remaining_usd > 0
+  const pools = d.auto_pct != null || d.api_pct != null
+  const bars = [
+    d.auto_pct != null ? quotaBar(d.auto_pct, { label: t('usage.cursor_auto'), title }) : '',
+    d.api_pct != null ? quotaBar(d.api_pct, {
+      label: t('usage.cursor_api'), note: onCredit ? t('usage.cursor_on_credit') : '', title,
+    }) : '',
+    !pools && d.pct != null ? quotaBar(d.pct, { title }) : '',
+    d.credit_pct != null ? quotaBar(d.credit_pct, {
+      label: t('usage.cursor_credit'),
+      note: t('usage.cursor_credit_left', { left: usd(d.credit_remaining_usd), total: usd(d.credit_total_usd) }),
+    }) : '',
+  ].join('') || `<span class="dim">${e(t('usage.unavailable'))}</span>`
+  return `<div class="usage-row"><b>${e(u.label)}</b>${d.plan ? ` <span class="dim">${e(d.plan)}</span>` : ''}
+    ${bars}
+    ${days != null ? `<span class="dim">${e(t('usage.resets_in', { days }))}</span>` : ''}</div>`
+}
+
 /**
  * Subscription usage + provider balances. Exported because it is one of the
  * blocks that goes stale on its own clock rather than with the page around it.
@@ -1081,43 +1120,7 @@ export async function usagePanel() {
         ${fenster('7d', d.seven_general, d.seven_resets_at, d.seven_general_at)}
         ${scoped}</div>`
     }
-    if (d.kind === 'cursor') {
-      // One bar per pool, plus the granted credit when there is some: a full API
-      // pool goes on running on it, and the row has to say so. The total is the
-      // mean of the two pools and stays in the tooltip with the dollars.
-      const money = d.spent_usd != null
-        ? t(d.included_estimated ? 'usage.spent_est'
-          : (d.bonus_usd > 0 ? 'usage.spent_bonus' : 'usage.spent'),
-          {
-            usd: fmtNum(d.spent_usd, { maximumFractionDigits: 2 }),
-            included: fmtNum(d.included_usd, { maximumFractionDigits: 2 }),
-            bonus: fmtNum(d.bonus_usd ?? 0, { maximumFractionDigits: 2 }),
-          })
-        : ''
-      const days = d.cycle_end != null
-        ? Math.max(0, Math.ceil((Date.parse(d.cycle_end) - Date.now()) / 86_400_000)) : null
-      const usd = (v) => fmtNum(v, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-      const title = [
-        d.total_pct != null ? t('usage.cursor_total', { pct: fmtPercent(d.total_pct) }) : '', money,
-      ].filter(Boolean).join(' · ')
-      const onCredit = d.api_pct >= 100 && d.credit_remaining_usd > 0
-      const bars = (d.auto_pct != null || d.api_pct != null)
-        ? [
-            d.auto_pct != null ? quotaBar(d.auto_pct, { label: t('usage.cursor_auto'), title }) : '',
-            d.api_pct != null ? quotaBar(d.api_pct, {
-              label: t('usage.cursor_api'), note: onCredit ? t('usage.cursor_on_credit') : '', title,
-            }) : '',
-            d.credit_pct != null ? quotaBar(d.credit_pct, {
-              label: t('usage.cursor_credit'),
-              note: t('usage.cursor_credit_left', { left: usd(d.credit_remaining_usd), total: usd(d.credit_total_usd) }),
-            }) : '',
-          ].join('')
-        : (d.pct != null ? quotaBar(d.pct, { title })
-          : `<span class="dim">${e(t('usage.unavailable'))}</span>`)
-      return `<div class="usage-row"><b>${e(u.label)}</b>${d.plan ? ` <span class="dim">${e(d.plan)}</span>` : ''}
-        ${bars}
-        ${days != null ? `<span class="dim">${e(t('usage.resets_in', { days }))}</span>` : ''}</div>`
-    }
+    if (d.kind === 'cursor') return cursorUsageRow(u)
     return ''
   }).join('')
   // Provider balances. One line per provider, one figure per CURRENCY — an
