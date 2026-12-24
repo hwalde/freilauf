@@ -141,12 +141,28 @@ Resume: {resume_cmd}`
 
 export const T_BLOCKED_ERROR = `🔴 Could not integrate branch {branch} into {base}: {reason}. Nothing was merged. Detail page: "Merge now" retries.`
 
+/** No "Merge now" in this one: there is nothing it could read. */
+export const T_BLOCKED_NO_TIP = `🔴 Could not integrate branch {branch} into {base}: {reason}. Nothing was merged. If the branch or its backup on origin still holds the work, merge it by hand; otherwise "Skip merge" on the detail page closes this.`
+
+/** The branch merges cleanly; what stays red is the check on the result. Never the word "conflict". */
+export const T_BLOCKED_CHECK = `🔴 Branch {branch} merges cleanly into {base}, but the merge check stays red on the merged result ({attempts} conflict run(s) tried):
+  $ {merge_check}
+{output_tail}
+Nothing was merged. The cause may lie outside the branch. Once it is fixed, "Merge now" on the detail page retries.
+Resume: {resume_cmd}`
+
+export const T_RESOLVING_CHECK = `🟡 "{title}" merges cleanly into {base}, but the merge check stays red and its agent did not fix it — started conflict run {resolver_short} on branch {branch} (attempt {attempt}/{max}).`
+
 export const T_RESOLVING = `🟡 "{title}" conflicts with {base} and its agent is gone — started conflict run {resolver_short} on branch {branch} (attempt {attempt}/{max}).`
 
-/** {placeholder} substitution, like platformSuffix does it. */
+/**
+ * {placeholder} substitution, like platformSuffix does it. The value goes in
+ * through a function: as a plain string, `$'` or `$&` in a build's output would
+ * splice the template into itself.
+ */
 export function fill(template, vars = {}) {
   let out = String(template)
-  for (const [k, v] of Object.entries(vars)) out = out.replaceAll(`{${k}}`, String(v ?? ''))
+  for (const [k, v] of Object.entries(vars)) out = out.replaceAll(`{${k}}`, () => String(v ?? ''))
   return out
 }
 
@@ -345,6 +361,36 @@ export function decidePush({ ahead, behind }) {
   return behind ? 'diverged' : 'push'
 }
 
+/**
+ * What the last integration attempt of a run broke on, out of `runs.merge_failure`:
+ *   { why: 'check', tip, base, check, detail }   the merge check was red on tip + base
+ *   { why: 'git', tip, base, detail }            git or a hook refused a merge without a conflict
+ * or null. In the database and not in memory: a restart must not forget that this
+ * very state was already tried.
+ */
+export function mergeFailure(run) {
+  try { return JSON.parse(run?.merge_failure || 'null') } catch { return null }
+}
+
+/**
+ * May the escalation try the merge once more before it asks somebody else?
+ *
+ * The bound of the whole ladder: a retry that fails comes back as
+ * 'retry_failed' and is never followed by another one, so there is at most one
+ * retry per escalation of the gate and one per conflict run that ended.
+ *
+ * A red check is only worth repeating when its input changed: another tip,
+ * another base, another command. A conflict run that ended counts as a change
+ * too — it may have repaired what the branch cannot carry and delivered no
+ * commit. A git failure names no input one could compare (a lock, a hook, a
+ * race for the base branch), so it gets its one retry regardless.
+ */
+export function retryWorthwhile(failure, { tip, base, check, reason }) {
+  if (reason === 'retry_failed') return false
+  if (failure?.why !== 'check' || reason === 'resolver_failed') return true
+  return failure.tip !== tip || failure.base !== base || failure.check !== check
+}
+
 // ---------------------------------------------------------------- git access
 
 const fetchedAt = new Map()      // repoId → ms of the last `git fetch origin`
@@ -355,6 +401,9 @@ const chains = new Map()         // repoId → Promise (the serial integration q
 const queued = new Set()         // runIds currently in a chain
 const pushFails = new Map()      // runId → consecutive non-conflict push failures
 const pushRetry = new Map()      // runId → { at: ms, opts } — a failed push waits before the next try
+const escalating = new Set()     // runIds inside escalate() — see there
+let ticking = false              // a pass of integrateTick() is under way
+const startingResolver = new Set() // runIds whose conflict run is being started
 
 /** How long a run waits after a push that failed for a reason that is not a conflict. */
 const PUSH_RETRY_MS = 60_000
@@ -624,7 +673,11 @@ export async function runFinishCheck(run, { force = false } = {}) {
 
   const unchanged = !force && lastTip.get(run.id) === tip
   if (unchanged && run.finish_state === 'awaiting_merge') return { state: 'awaiting_merge', files: [], tip, stale: true }
-  if (unchanged && run.finish_state === 'check_failed') return { state: 'check_failed', files: [], tip, stale: true }
+  // Compared with the stored failure and not with lastTip: that map is empty
+  // after a restart, and the check may take minutes.
+  if (!force && run.finish_state === 'check_failed' && mergeFailure(run)?.tip === tip) {
+    return { state: 'check_failed', files: [], tip, stale: true }
+  }
 
   await fetchThrottled(repo)
   const dry = await mergeDryRun(repo, tip)
@@ -735,9 +788,14 @@ export async function finishGate(runId, text, via = 'http') {
   if (!hubMerges(repo) || !run.worktree || !existsSync(run.worktree)) return null
 
   // The report is safe from this moment on, whatever the agent does next.
+  // A report also takes the run back from an escalation's retry (nextAfterFailure()):
+  // its agent is here, so a red check is its to fix again, and the deadline,
+  // long over, starts anew.
   const first = !run.finish_state
   db.prepare(`UPDATE runs SET report_md=COALESCE(?, report_md), finish_state='checking',
-              finish_started_at=COALESCE(finish_started_at, datetime('now')) WHERE id=?`)
+              merge_status=CASE WHEN merge_status='merging' THEN NULL ELSE merge_status END,
+              finish_started_at=CASE WHEN merge_status='merging' THEN datetime('now')
+                                     ELSE COALESCE(finish_started_at, datetime('now')) END WHERE id=?`)
     .run(text || null, runId)
   if (first) addEvent(runId, 'finish_started', {})
 
@@ -893,16 +951,29 @@ function scheduleNext(run, nowMs = Date.now()) {
  *
  * Takes the time as a parameter for the same reason pickUpScheduled() does: a
  * test advances the clock instead of waiting fifteen minutes for a deadline.
+ *
+ * One pass at a time: the timer and the watcher do not wait for a pass that
+ * takes longer than their interval, and a second one would check and escalate
+ * the same runs next to it.
  */
 export async function integrateTick(nowMs = Date.now()) {
+  if (ticking) return
+  ticking = true
+  try { await tickOnce(nowMs) } finally { ticking = false }
+}
+
+async function tickOnce(nowMs) {
   const rows = db.prepare(`SELECT * FROM runs WHERE finish_state IN (${LOOP_STATES.map(() => '?').join(',')})`)
     .all(...LOOP_STATES)
   // Deadlines first: a run that is out of time must not be checked again, it
   // must be escalated. While it is waiting_help the clock does not run — the
   // agent is waiting for a HUMAN there, not the other way round.
   const due = []
-  for (const run of rows) {
-    if (run.status === 'waiting_help') continue
+  for (const { id } of rows) {
+    // Read again: the escalation of the run before it may have taken a while,
+    // and this one may have moved on — or been escalated — meanwhile.
+    const run = getRun(id)
+    if (!LOOP_STATES.includes(run?.finish_state) || run.status === 'waiting_help') continue
     const started = parseDbUtc(run.finish_started_at)
     const repo = getRepo(run.repo_id)
     const timeout = Math.max(1, repo?.finish_timeout_min ?? 15) * 60_000
@@ -917,7 +988,9 @@ export async function integrateTick(nowMs = Date.now()) {
   // At most CHECK_PARALLEL git checks at once; whatever does not get a turn
   // stays due and is at the front of the next pass, so nothing starves.
   for (let i = 0; i < due.length; i += CHECK_PARALLEL) {
-    await Promise.all(due.slice(i, i + CHECK_PARALLEL).map(async (run) => {
+    await Promise.all(due.slice(i, i + CHECK_PARALLEL).map(async ({ id }) => {
+      const run = getRun(id)
+      if (!LOOP_STATES.includes(run?.finish_state)) return
       try {
         const repo = getRepo(run.repo_id)
         if (!repo) return
@@ -990,6 +1063,23 @@ export function startIntegrator() {
   // Nothing is lost across a restart: every waiting run is checked right away.
   for (const run of db.prepare(`SELECT id FROM runs WHERE finish_state IS NOT NULL`).all()) {
     nextCheckAt.set(run.id, 0)
+  }
+  resumeEscalations().catch(e => console.error('[integrate]', e.message))
+}
+
+/**
+ * Finish the escalations the last hub process died in. An escalation takes the
+ * run out of the gate first and asks git, pushes a backup and tells the operator
+ * afterwards, so in between no other search finds the run. Only at startup: later
+ * on, a set `escalation` is simply one under way.
+ */
+export async function resumeEscalations() {
+  for (const { id } of db.prepare('SELECT id FROM runs WHERE escalation IS NOT NULL').all()) {
+    // Read again: while the one before it took its time, the operator may have
+    // merged or skipped this one, which settles it.
+    const reason = getRun(id)?.escalation
+    if (!reason) continue
+    try { await escalate(id, reason, { resumed: true }) } catch (err) { console.error('[integrate]', id, err.message) }
   }
 }
 export function stopIntegrator() { clearInterval(timer); timer = null }
@@ -1340,6 +1430,28 @@ async function runMergeCheck(run, repo, check, dir) {
   return { r }
 }
 
+/**
+ * Who has the next word after a merge attempt that failed:
+ *   'gate'    the run's agent — it is told, and the deadline runs
+ *   'ladder'  the escalation: this was its own retry (`merge_status='merging'`,
+ *             written by tryResolver() alone) or "Merge now" on a run outside
+ *             the gate. Handing it back to the gate, whose deadline is long over,
+ *             escalates it again on the next tick — 375 merge checks in 71
+ *             minutes, and nobody told.
+ *   'nobody'  the operator ended the run while the attempt was under way
+ * Reads the run as it stands NOW: a report that came in meanwhile puts it back
+ * into the gate.
+ */
+function nextAfterFailure(runId, manual) {
+  const run = getRun(runId)
+  if (!run?.finish_state) return manual ? 'ladder' : 'nobody'
+  return run.merge_status === 'merging' ? 'ladder' : 'gate'
+}
+
+function setMergeFailure(runId, failure) {
+  db.prepare('UPDATE runs SET merge_failure=? WHERE id=?').run(failure ? JSON.stringify(failure) : null, runId)
+}
+
 async function integrateOne(runId, opts = {}) {
   const run = getRun(runId)
   if (!run) return
@@ -1406,7 +1518,7 @@ async function integrateOne(runId, opts = {}) {
     // The approved commit does not merge any more: whatever resolves it is new
     // code, and new code is reviewed again.
     if (reviewed) dropApproval(runId)
-    return backToConflict(runId, repo, 'merge conflict')
+    return backToConflict(runId, repo, { tip, base: beforeSha, detail: [merged.stderr, merged.stdout].filter(Boolean).join('\n'), manual: opts.manual })
   }
 
   // The merge check runs on the MERGED result — that is the state that would
@@ -1425,10 +1537,13 @@ async function integrateOne(runId, opts = {}) {
     if (!r.ok) {
       const tail = [r.stdout, r.stderr].filter(Boolean).join('\n').split('\n').slice(-60).join('\n')
       await sh('git', ['-C', dir, 'reset', '--hard', `origin/${repo.base_branch}`])
-      setFinishState(runId, 'check_failed')
+      const next = nextAfterFailure(runId, opts.manual)
+      setMergeFailure(runId, { why: 'check', tip, base: beforeSha, check, detail: tail.slice(-4000) })
       if (reviewed) dropApproval(runId)
       addEvent(runId, 'finish_check_failed', { tail: tail.slice(-4000) })
-      lastTip.set(runId, tip)
+      if (next === 'ladder') return escalate(runId, 'retry_failed')
+      if (next === 'nobody') return
+      setFinishState(runId, 'check_failed')
       const fresh = getRun(runId)
       await deliver(fresh, fill(M4, {
         base: repo.base_branch, merge_check: check, output_tail: tail,
@@ -1458,7 +1573,7 @@ async function integrateOne(runId, opts = {}) {
         return integrateOne(runId, { ...opts, retriedPush: true })
       }
       if (reviewed) dropApproval(runId)
-      return backToConflict(runId, repo, 'merge conflict')
+      return backToConflict(runId, repo, { tip, base: beforeSha, detail: err, manual: opts.manual })
     }
     const n = (pushFails.get(runId) ?? 0) + 1
     pushFails.set(runId, n)
@@ -1500,13 +1615,22 @@ function dropApproval(runId) {
   addEvent(runId, 'review_approval_dropped', {})
 }
 
-/** A conflict found by the integrator puts the run back in front of its agent. */
-async function backToConflict(runId, repo, reason) {
+/**
+ * A conflict found by the integrator puts the run back in front of its agent —
+ * or, outside the gate, one step up the ladder. The dry run decides whether it
+ * was a conflict at all: a refusing hook or a protected base branch ends here
+ * too, and then git's own words are kept for the message.
+ */
+async function backToConflict(runId, repo, { tip: tried, base, detail, manual }) {
   const run = getRun(runId)
-  setFinishState(runId, 'awaiting_merge')
   const tip = await tipOf(run)
   const dry = tip ? await mergeDryRun(repo, tip) : { files: [] }
-  addEvent(runId, 'finish_conflict', { files: (dry.files ?? []).slice(0, 30), reason })
+  setMergeFailure(runId, dry.conflict ? null : { why: 'git', tip: tried, base, detail: failureExcerpt(detail) })
+  addEvent(runId, 'finish_conflict', { files: (dry.files ?? []).slice(0, 30), reason: 'merge conflict' })
+  const next = nextAfterFailure(runId, manual)
+  if (next === 'ladder') return escalate(runId, 'retry_failed')
+  if (next === 'nobody') return
+  setFinishState(runId, 'awaiting_merge')
   const fresh = getRun(runId)
   await deliver(fresh, fill(M2, {
     base: repo.base_branch, files: formatFiles(dry.files ?? []),
@@ -1555,7 +1679,7 @@ async function finishMerged(runId, tip, repo, { mergedSha = null, beforeSha = nu
   // is why the column exists instead of a guess from the status.
   const followUp = !!getRun(runId)?.followup_open
   db.prepare(`UPDATE runs SET merge_status='merged', merged_sha=?, merged_at=datetime('now'),
-              finish_state=NULL, status=CASE WHEN followup_open=1 THEN status ELSE 'done' END,
+              merge_failure=NULL, escalation=NULL, finish_state=NULL, status=CASE WHEN followup_open=1 THEN status ELSE 'done' END,
               ended_at=COALESCE(ended_at, datetime('now')) WHERE id=?`)
     .run(tip, runId)
   addEvent(runId, 'merged', already ? { already: true, sha: tip, files, followup: followUp } : { sha, files, commits, followup: followUp })
@@ -1583,7 +1707,7 @@ async function finishMerged(runId, tip, repo, { mergedSha = null, beforeSha = nu
   if (run.resolves_run_id) {
     const orig = getRun(run.resolves_run_id)
     if (orig) {
-      db.prepare(`UPDATE runs SET merge_status='merged', merged_sha=?, merged_at=datetime('now') WHERE id=?`)
+      db.prepare(`UPDATE runs SET merge_status='merged', merge_failure=NULL, escalation=NULL, merged_sha=?, merged_at=datetime('now') WHERE id=?`)
         .run(tip, orig.id)
       // The same payload the original would have carried had it merged itself:
       // whatever reads a merge — "main has moved", the flow trigger — must not
@@ -1686,9 +1810,24 @@ async function filesOfRun(run, repo) {
  *
  * `resolver_failed` is the one reason that arrives for a run which is already
  * 'done': a conflict run worked for it and did not get there. The status steps
- * are skipped then, only the situation is judged again.
+ * are skipped then, only the situation is judged again. `retry_failed` is the
+ * escalation's own retry, or "Merge now", coming back without a merge.
+ *
+ * One escalation per run at a time, and one per cause: the same end arrives over
+ * several paths, and a second pass would start a second conflict run or send a
+ * second message. `runs.escalation` holds the reason until the outcome stands,
+ * for resumeEscalations().
  */
-export async function escalate(runId, reason) {
+export async function escalate(runId, reason, { resumed = false } = {}) {
+  if (escalating.has(runId)) return
+  escalating.add(runId)
+  try { return await escalateOnce(runId, reason, resumed) } finally {
+    escalating.delete(runId)
+    db.prepare('UPDATE runs SET escalation=NULL WHERE id=? AND escalation IS NOT NULL').run(runId)
+  }
+}
+
+async function escalateOnce(runId, reason, resumed) {
   const run = getRun(runId)
   if (!run) return
   const repo = getRepo(run.repo_id)
@@ -1697,6 +1836,9 @@ export async function escalate(runId, reason) {
   // going away while the hub is pushing says nothing about the merge, and
   // pulling the run out from under the job would leave it half done.
   if (run.finish_state === 'merging' && reason === 'agent_gone') return
+  // Both are said about a run in the gate. One that has left it was escalated
+  // by somebody else while this call was on its way.
+  if (['timeout', 'agent_gone'].includes(reason) && !run.finish_state && !resumed) return
   // A conflict run never gets a merge_status of its own beyond 'merged', never
   // an incident and above all never a conflict run: whatever went wrong here
   // counts against the ORIGINAL run's attempts.
@@ -1707,9 +1849,12 @@ export async function escalate(runId, reason) {
       addEvent(runId, 'finish_escalated', { reason })
     }
     nextCheckAt.delete(runId)
-    return escalate(run.resolves_run_id, 'resolver_failed')
+    return resolverEnded(run)
   }
+  db.prepare('UPDATE runs SET escalation=? WHERE id=?').run(reason, runId)
   const wasWaiting = !!run.finish_state
+  // In both cases the worktree was judged when the attempt that failed began.
+  const judged = ['resolver_failed', 'retry_failed'].includes(reason)
   const dirt = await dirtyFiles(run, repo)
   // The escalation is the end of the ladder — there is nothing left to hold for,
   // so "could not tell" is treated as "there may be leftovers": the operator is
@@ -1754,7 +1899,7 @@ export async function escalate(runId, reason) {
   // A run that was told to keep its work on its branch is not merged because
   // its agent vanished: the setting says what happens to this branch, and an
   // escalation is not a licence to overrule it. Push it and be done.
-  if (run.keep_on_branch && !dirty.length && reason !== 'resolver_failed') {
+  if (run.keep_on_branch && !dirty.length && !judged) {
     const ref = await backupBranch(runId)
     if (ref) {
       db.prepare(`UPDATE runs SET merge_status='kept_on_branch' WHERE id=?`).run(runId)
@@ -1765,7 +1910,7 @@ export async function escalate(runId, reason) {
       branch: branchOf(run), base: repo.base_branch, reason: 'the branch could not be pushed to origin',
     }))
   }
-  if (dirty.length && reason !== 'resolver_failed') {
+  if (dirty.length && !judged) {
     // NOTHING is merged, not even the committed part: half a run's work on the
     // base branch is the more expensive mistake, and the operator has three
     // one-click answers on the detail page.
@@ -1788,7 +1933,8 @@ function worktreeHint(run) {
  * A conflict (or a red merge check) gets a conflict run — up to
  * repos.merge_max_attempts of them. The loop guard sits here and nowhere else:
  * a conflict run that fails itself counts against the ORIGINAL run's attempts,
- * so no conflict run can ever start a conflict run.
+ * so no conflict run can ever start a conflict run, and the merge itself is
+ * tried again only where retryWorthwhile() says so.
  */
 async function tryResolver(runId, repo, reason) {
   const run = getRun(runId)
@@ -1799,46 +1945,80 @@ async function tryResolver(runId, repo, reason) {
   // Maybe it merges by itself now: the base branch may have moved on in a way
   // that dissolves the conflict, and asking is two git calls.
   const tip = await tipOf(run)
-  if (tip) {
-    await fetchThrottled(repo, Date.now())
-    const dry = await mergeDryRun(repo, tip)
-    if (!dry.error && !dry.conflict) {
-      db.prepare(`UPDATE runs SET merge_status='merging' WHERE id=?`).run(runId)
-      setFinishState(runId, 'merging')
+  if (!tip) return blockNoTip(orig, repo)
+  await fetchThrottled(repo, Date.now())
+  const dry = await mergeDryRun(repo, tip)
+  if (!dry.error && !dry.conflict) {
+    const failure = mergeFailure(run)
+    const base = (await sh('git', ['-C', repo.path, 'rev-parse', `origin/${repo.base_branch}`])).stdout.trim()
+    const check = String(repo.merge_check ?? '').trim()
+    if (retryWorthwhile(failure, { tip, base, check, reason })) {
+      db.prepare(`UPDATE runs SET merge_status='merging', finish_state='merging', escalation=NULL WHERE id=?`).run(runId)
       addEvent(runId, 'finish_clean', { after: reason })
       enqueueIntegration(runId)
       return
     }
+    // Nothing for a conflict run to resolve: git or a hook said no.
+    if (failure?.why === 'git') return blockUnresolved(orig, repo)
   }
 
-  const setup = resolverSetup()
-  const attempts = (orig.merge_attempts ?? 0)
-  const max = Math.max(0, repo.merge_max_attempts ?? 2)
-  if (!setup.harness) {
-    return blockRun(origId, repo, 'blocked_conflict', fill(T_BLOCKED_CONFLICT, {
-      branch: branchOf(orig), base: repo.base_branch, attempts,
-      files: formatFiles(await conflictFilesOf(repo, run)),
-      resume_cmd: resumeCommand(orig) ?? worktreeHint(orig),
-    }) + '\nNo conflict resolver configured (Settings → Merge).')
-  }
-  if (attempts >= max) {
-    return blockRun(origId, repo, 'blocked_conflict', fill(T_BLOCKED_CONFLICT, {
-      branch: branchOf(orig), base: repo.base_branch, attempts,
-      files: formatFiles(await conflictFilesOf(repo, run)),
-      resume_cmd: resumeCommand(orig) ?? worktreeHint(orig),
-    }))
-  }
+  if (!resolverSetup().harness) return blockUnresolved(orig, repo, NO_RESOLVER)
+  if ((orig.merge_attempts ?? 0) >= Math.max(0, repo.merge_max_attempts ?? 2)) return blockUnresolved(orig, repo)
 
-  db.prepare(`UPDATE runs SET merge_status='resolving', resolver_run_id=NULL WHERE id=?`).run(origId)
+  // The outcome stands with this line: whatever is left to do, the tick does too.
+  db.prepare(`UPDATE runs SET merge_status='resolving', resolver_run_id=NULL, escalation=NULL WHERE id=?`).run(origId)
   addEvent(origId, 'resolver_pending', { reason })
   await startWaitingResolvers()
 }
 
-async function conflictFilesOf(repo, run) {
+const NO_RESOLVER = 'No conflict resolver configured (Settings → Merge).'
+
+/** The commits cannot be read — no merge, no conflict run, nothing to wait for. */
+function blockNoTip(orig, repo) {
+  const reason = `the run's commits cannot be read (its worktree: ${orig.workdir_effective ?? '?'})`
+  addEvent(orig.id, 'merge_error', { reason })
+  return blockRun(orig.id, repo, 'blocked_error', fill(T_BLOCKED_NO_TIP, { branch: branchOf(orig), base: repo.base_branch, reason }))
+}
+
+/**
+ * The end of the ladder, in the words of what is really in the way: conflicting
+ * files, a red merge check, or git's own refusal. `note` is one more line for
+ * the operator (no resolver configured, its setup unusable).
+ */
+async function blockUnresolved(orig, repo, note = '') {
+  const attempts = orig.merge_attempts ?? 0
+  const branch = branchOf(orig), base = repo.base_branch
+  const resume_cmd = resumeCommand(orig) ?? worktreeHint(orig)
+  const tail = note ? `\n${note}` : ''
+  const { conflict, files } = await conflictOf(repo, orig)
+  const failure = conflict ? null : mergeFailure(orig)
+  if (failure?.why === 'check') {
+    // The detail page reads its "why" from this event (mergeBlockReason()).
+    addEvent(orig.id, 'merge_error', { reason: `the merge check failed on the merged result:\n$ ${failure.check}\n${failure.detail}` })
+    return blockRun(orig.id, repo, 'blocked_error', fill(T_BLOCKED_CHECK, {
+      branch, base, attempts, resume_cmd, merge_check: failure.check, output_tail: failureExcerpt(failure.detail, 600),
+    }) + tail, `merge check red: ${failure.check}`)
+  }
+  if (failure?.why === 'git') {
+    addEvent(orig.id, 'merge_error', { reason: failure.detail })
+    return blockRun(orig.id, repo, 'blocked_error', fill(T_BLOCKED_ERROR, {
+      branch, base, reason: failureExcerpt(failure.detail, 600),
+    }) + tail)
+  }
+  // The conflict is the original's; its last conflict run may have resolved it
+  // and stood at a red check instead.
+  const last = mergeFailure(db.prepare(`SELECT merge_failure FROM runs WHERE resolves_run_id=? ORDER BY rowid DESC LIMIT 1`).get(orig.id))
+  const lastCheck = last?.why === 'check'
+    ? `\nThe last conflict run merged cleanly, but the merge check failed on its result:\n  $ ${last.check}\n${failureExcerpt(last.detail, 600)}` : ''
+  return blockRun(orig.id, repo, 'blocked_conflict', fill(T_BLOCKED_CONFLICT, {
+    branch, base, attempts, files: formatFiles(files), resume_cmd,
+  }) + lastCheck + tail)
+}
+
+async function conflictOf(repo, run) {
   const tip = await tipOf(run)
-  if (!tip) return []
-  const dry = await mergeDryRun(repo, tip)
-  return dry.files ?? []
+  const dry = tip ? await mergeDryRun(repo, tip) : {}
+  return { conflict: !!dry.conflict, files: dry.files ?? [] }
 }
 
 /**
@@ -1848,14 +2028,18 @@ async function conflictFilesOf(repo, run) {
  * branch is exactly the run whose commits would otherwise live on this disk
  * alone. Uncommitted files cannot be saved this way, and the message says so
  * rather than letting the word "backed up" cover more than it does.
+ *
+ * The incident pages nobody itself (`noNotify`): the message below says the same
+ * thing with the reason in it, and ten minutes later a second one would follow.
  */
-async function blockRun(runId, repo, status, text) {
-  db.prepare(`UPDATE runs SET merge_status=? WHERE id=?`).run(status, runId)
+async function blockRun(runId, repo, status, text, evidence = '') {
+  // Marked here as well: a conflict run that cannot start blocks outside escalate().
+  db.prepare(`UPDATE runs SET merge_status=?, escalation=COALESCE(escalation, 'retry_failed') WHERE id=?`).run(status, runId)
   addEvent(runId, 'merge_blocked', { status })
   const ref = await backupBranch(runId)
   await reportIncident(runId, {
-    typ: 'merge_blocked', quelle: 'integrate', schwere: 'rot',
-    beleg: `${status}: ${branchOf(getRun(runId))} → ${repo.base_branch}`,
+    typ: 'merge_blocked', quelle: 'integrate', schwere: 'rot', noNotify: true,
+    beleg: `${status}: ${branchOf(getRun(runId))} → ${repo.base_branch}${evidence ? ` (${evidence})` : ''}`,
   })
   // Never deduplicated: a run blocked once, merged by hand, and blocked again
   // on a FOLLOW-UP is blocked twice, and the second time is news too.
@@ -1867,6 +2051,7 @@ async function blockRun(runId, repo, status, text) {
   if (getRun(runId)?.followup_open) {
     await completeFollowUp(runId, { mergeLine: `Not merged (${status})`, merged: false, notify: false })
   }
+  db.prepare('UPDATE runs SET escalation=NULL WHERE id=?').run(runId)
 }
 
 // ------------------------------------------------------------- conflict runs
@@ -1892,9 +2077,12 @@ export function resolverSetup() {
  * there invalidate each other and only the first one's work survives.
  */
 async function startWaitingResolvers() {
-  const waiting = db.prepare(`SELECT * FROM runs WHERE merge_status='resolving' AND resolver_run_id IS NULL
+  const waiting = db.prepare(`SELECT id FROM runs WHERE merge_status='resolving' AND resolver_run_id IS NULL
     ORDER BY started_at`).all()
-  for (const orig of waiting) {
+  for (const { id } of waiting) {
+    // Read again: starting the one before it takes a while.
+    const orig = getRun(id)
+    if (orig?.merge_status !== 'resolving' || orig.resolver_run_id) continue
     const repo = getRepo(orig.repo_id)
     if (!repo) continue
     const busy = db.prepare(`SELECT count(*) c FROM runs WHERE repo_id=? AND resolves_run_id IS NOT NULL
@@ -1915,16 +2103,24 @@ async function startWaitingResolvers() {
  * content and costs nothing.
  */
 async function startResolver(orig, repo) {
+  // Starting one takes longer than a tick, and until it stands the original
+  // still reads as "waiting for its conflict run".
+  if (startingResolver.has(orig.id)) return
+  startingResolver.add(orig.id)
+  try { return await startResolverOnce(orig, repo) } finally { startingResolver.delete(orig.id) }
+}
+
+async function startResolverOnce(orig, repo) {
   const setup = resolverSetup()
-  if (!setup.harness) return
+  if (!setup.harness) return blockUnresolved(orig, repo, NO_RESOLVER)
   const { runDefFromForm } = await import('./run-def.mjs')
   const { setupToFormBody } = await import('./run-def.mjs')
   const { startRun } = await import('./scheduler.mjs')
 
   const source = orig.resolver_run_id ? getRun(orig.resolver_run_id) : null
   const tipRun = source && await tipOf(source) ? source : orig
-  const tip = await tipOf(tipRun) ?? orig.merged_sha
-  if (!tip) return
+  const tip = await tipOf(tipRun)
+  if (!tip) return blockNoTip(orig, repo)
 
   const attempt = (orig.merge_attempts ?? 0) + 1
   const branch = `resolve/${shortId(orig.id)}${attempt > 1 ? `-${attempt}` : ''}`
@@ -1936,16 +2132,18 @@ async function startResolver(orig, repo) {
     }))
   }
 
-  const files = await conflictFilesOf(repo, tipRun)
+  const { conflict, files } = await conflictOf(repo, tipRun)
   const check = String(repo.merge_check ?? '').trim()
-  const failed = orig.finish_state === 'check_failed' || tipRun.finish_state === 'check_failed'
+  // From the record: escalate() has already cleared `finish_state`.
+  const failure = conflict ? null : mergeFailure(tipRun)
+  const red = failure?.why === 'check' ? failure : null
   const prompt = fill(P_CONFLICT, {
     branch, base: repo.base_branch,
     orig_title: orig.title ?? shortId(orig.id), orig_id: orig.id,
-    reason: failed && check
-      ? `the merge check "${check}" failed on the merged result (output below)`
+    reason: red
+      ? `git merges it without a conflict, but the merge check "${red.check}" failed on the merged result (output below). The cause may lie outside this branch`
       : 'merge conflict',
-    files: formatFiles(files) + (failed && check ? `\n${checkTail(tipRun.id)}` : ''),
+    files: formatFiles(files) + (red ? `\n${red.detail}` : ''),
     check_line: check ? `Run the merge check and make it pass: \`${check}\`` : 'Run the project\'s tests if it has any.',
     orig_report: truncateReport(orig),
     landed_runs: await landedRuns(repo, orig),
@@ -1966,10 +2164,7 @@ async function startResolver(orig, repo) {
     // A stored setup the run form would refuse is not a resolver — say so once
     // instead of retrying it on every tick.
     addEvent(orig.id, 'merge_error', { reason: `resolver setup: ${problems.join(' · ')}` })
-    return blockRun(orig.id, repo, 'blocked_conflict', fill(T_BLOCKED_CONFLICT, {
-      branch: branchOf(orig), base: repo.base_branch, attempts: orig.merge_attempts ?? 0,
-      files: formatFiles(files), resume_cmd: resumeCommand(orig) ?? worktreeHint(orig),
-    }) + `\nThe conflict resolver's setup is not usable: ${problems.join(' · ')}`)
+    return blockUnresolved(orig, repo, `The conflict resolver's setup is not usable: ${problems.join(' · ')}`)
   }
   def.flows = null
   // A conflict run carries the original's work to the base branch, so under
@@ -1988,7 +2183,7 @@ async function startResolver(orig, repo) {
   db.prepare(`UPDATE runs SET resolver_run_id=?, merge_attempts=merge_attempts+1,
               merge_status='resolving' WHERE id=?`).run(r.runId, orig.id)
   addEvent(orig.id, 'resolver_started', { run_id: r.runId, branch, attempt })
-  await notifyRun(orig.id, 'resolving', fill(T_RESOLVING, {
+  await notifyRun(orig.id, 'resolving', fill(red ? T_RESOLVING_CHECK : T_RESOLVING, {
     title: orig.title ?? shortId(orig.id), base: repo.base_branch,
     resolver_short: shortId(r.runId), branch, attempt,
     max: Math.max(0, repo.merge_max_attempts ?? 2),
@@ -2007,11 +2202,6 @@ function markAsResolver(runId, origId) {
               flow_dispatched=1, merge_dispatched=1 WHERE id=?`).run(origId, runId)
 }
 
-function checkTail(runId) {
-  const ev = db.prepare(`SELECT payload FROM events WHERE run_id=? AND kind='finish_check_failed' ORDER BY id DESC LIMIT 1`).get(runId)
-  try { return JSON.parse(ev?.payload ?? '{}').tail ?? '' } catch { return '' }
-}
-
 /** The original's report as context — capped, and saying so where it was cut. The DETAILED version is the useful one for a resolver; the short report falls back. */
 export function truncateReport(run, max = 20 * 1024) {
   const text = String(run.report_detail_md ?? run.report_md ?? '')
@@ -2024,12 +2214,16 @@ export function truncateReport(run, max = 20 * 1024) {
  * A conflict run that ended without delivering. Not silently 'nothing': the
  * original would then hang in 'resolving' forever. Either the branch merges by
  * itself by now, or the next attempt is due.
+ *
+ * Its end arrives more than once (the assessment of the ended run, the tick's
+ * search), so it counts only while the original is still waiting for THIS run:
+ * a late second word would block it twice, or overrule an operator who skipped.
  */
 export async function resolverEnded(resolverRun) {
   const origId = resolverRun.resolves_run_id
   if (!origId) return
   const orig = getRun(origId)
-  if (!orig || orig.merge_status === 'merged') return
+  if (orig?.merge_status !== 'resolving' || orig.resolver_run_id !== resolverRun.id) return
   await escalate(origId, 'resolver_failed')
 }
 
@@ -2117,6 +2311,8 @@ export async function mergeByHand(runId, leftovers = null) {
   const repo = getRepo(run.repo_id)
   if (!repo) return { ok: false, error: t('api.unknown_repo') }
   addEvent(runId, 'merge_manual', { action: leftovers ? `${leftovers}+merge` : 'merge' })
+  // The operator has decided: nothing a restart left half done is resumed on top.
+  db.prepare('UPDATE runs SET escalation=NULL WHERE id=?').run(runId)
 
   // The rescue path, all four of it through the seam: this WRITES in the run's
   // working copy, which is the one place where running host git against an
@@ -2158,7 +2354,9 @@ export async function mergeByHand(runId, leftovers = null) {
   // automatically at the end of the run, not a verdict for all time.
   db.prepare('UPDATE runs SET keep_on_branch=0 WHERE id=?').run(runId)
   const tip = await tipOf(run)
-  if (!tip || tip === run.base_sha) {
+  // Unreadable is not empty: the commits exist, and "nothing to merge" would hide them.
+  if (!tip) return { ok: false, error: t('merge.err_no_tip') }
+  if (tip === run.base_sha) {
     db.prepare(`UPDATE runs SET merge_status='nothing' WHERE id=?`).run(runId)
     return { ok: true, nothing: true }
   }
@@ -2181,7 +2379,7 @@ export async function mergeByHand(runId, leftovers = null) {
 
 /** "Skip merge": the operator has decided this one stays where it is. */
 export function skipMerge(runId) {
-  db.prepare(`UPDATE runs SET merge_status='skipped_by_operator' WHERE id=?`).run(runId)
+  db.prepare(`UPDATE runs SET merge_status='skipped_by_operator', escalation=NULL WHERE id=?`).run(runId)
   addEvent(runId, 'merge_manual', { action: 'skip' })
   for (const v of openIncidentsOf(runId)) {
     if (v.typ === 'merge_blocked') dismissIncident(v.id, 'skipped by the operator')
@@ -2190,7 +2388,7 @@ export function skipMerge(runId) {
 
 /** Retry clears every trace of the integration — the run starts over. */
 export function resetIntegration(runId) {
-  db.prepare(`UPDATE runs SET finish_state=NULL, finish_started_at=NULL, merge_status=NULL,
+  db.prepare(`UPDATE runs SET finish_state=NULL, finish_started_at=NULL, merge_status=NULL, merge_failure=NULL, escalation=NULL,
               merged_sha=NULL, merged_at=NULL, resolver_run_id=NULL, followup_open=0 WHERE id=?`).run(runId)
   nextCheckAt.delete(runId)
   lastTip.delete(runId)

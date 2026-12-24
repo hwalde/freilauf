@@ -16,6 +16,32 @@ day at the top — the same shape a Keep-a-Changelog release section has, with t
 date doing the work the version number does elsewhere. A day with no section is
 a day on which nothing was released.
 
+## 2026-12-25
+
+### Changed
+
+- **A blocked merge is announced once.** The incident used to send a second message
+  ten minutes after the first one, about the same block and without its reason.
+
+### Fixed
+
+- **A merge check that stays red no longer runs in circles.** When a run's time to
+  fix it was over and its branch had no conflict, Freilauf repeated the merge and the
+  whole check every few seconds, without end and without telling you (375 times in 71
+  minutes on one run). It now repeats the check only when something changed: the
+  branch, the base branch, the command, or a conflict run that has ended in the
+  meantime. Otherwise a conflict run takes over, within the repo's limit, and after
+  that you get one incident and one message that name the red check and show its
+  output. "Merge now" works as before.
+- The same circle for a push the remote refuses (a protected branch, a hook) on a
+  branch without a conflict: one more try, then one message with git's reason.
+- A conflict run started because of a red merge check is told so, with the output. It
+  used to be sent to resolve a conflict that did not exist.
+- A run whose worktree is gone, or whose hub was restarted at the moment it was
+  handed on, no longer stays unmerged without a word: you get the message.
+- A run you end while its merge check runs is no longer put back into the merge queue
+  when the check turns out red.
+
 ## 2026-12-24
 
 ### Added

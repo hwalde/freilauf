@@ -64,7 +64,8 @@ wants the linked `node_modules` too).
 3. `git push origin HEAD:<base>`
 
 A rejected push is retried once from the top (somebody was faster); a second
-rejection is treated as a conflict. **There is no local-only merge**: a merge
+rejection goes back to the agent like a conflict, and after the deadline, when
+the branch still merges cleanly, ends as `blocked_error`. **There is no local-only merge**: a merge
 that cannot be pushed is thrown away (`reset --hard origin/<base>`) and
 escalated. Only after the push does the run become `done`, does the operator
 hear about it, do the other agents learn the base branch moved, and do the
@@ -78,8 +79,9 @@ operator's checkout.
 | situation | `runs.merge_status` | what happens |
 |---|---|---|
 | worktree still dirty at the deadline | `blocked_dirty` | **nothing merged**, incident + notification, three one-click answers on the detail page |
-| conflict, or a red merge check | `resolving` → `blocked_conflict` | a conflict run, up to `repos.merge_max_attempts`; then a human |
-| git / network / auth error | `blocked_error` | incident + notification; "Merge now" retries |
+| conflict | `resolving` → `blocked_conflict` | a conflict run, up to `repos.merge_max_attempts`; then a human |
+| merge check still red | `resolving` → `blocked_error` | the check is repeated only if the branch, the base or the command changed, or a conflict run ended; otherwise as for a conflict. The message names the check |
+| git / network / auth error, push refused by the remote | `blocked_error` | incident + notification; "Merge now" retries |
 | no `origin` remote | `blocked_no_remote` | incident + notification |
 | run ended `failed` / `aborted` | `unmerged_commits` / `unmerged_both` / `unmerged_dirty` / `nothing` | never merged automatically — named, the branch backed up to origin, the operator decides |
 | merged | `merged` (+ `merged_sha`, `merged_at`) | done |

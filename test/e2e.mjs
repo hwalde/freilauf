@@ -6679,6 +6679,337 @@ echo "SCHWARM_DROSSEL result=OK gleichzeitig=$3"
     }
   })
 
+  // ---- 11c. a check that stays red after the deadline ends the ladder ----
+  // Measured on production run 3cf645a3: 375 escalations in 71 minutes, each with
+  // a full merge check, and nobody told. The escalation tried the merge again
+  // because git saw no conflict, the check was red again, the deadline was still
+  // over — and nothing counted the rounds. What is counted here is therefore the
+  // check itself (one line per execution, naming the run by its merge commit), not only what the hub wrote down.
+  {
+    const checkLog = join(SB, 'merge-check.log'), green = join(SB, 'merge-check.green'), hold = join(SB, 'merge-check.hold')
+    const RED = `git log -1 --format=%s >> '${checkLog}'; while [ -e '${hold}' ]; do sleep 0.1; done; [ -e '${green}' ] || { echo 'BUILD FAILURE in the subfolder'; exit 1; }`
+    const checks = (id) => existsSync(checkLog) ? readFileSync(checkLog, 'utf8').split(`Merge run ${id.split('-')[0]}:`).length - 1 : 0
+    const count = (id, kind) => ereignisse(id).filter(k => k === kind).length
+    const incidentsOf = (id) => db.prepare(`SELECT * FROM incidents WHERE run_id=? AND typ='merge_blocked'`).all(id)
+    const { registerPlugin, unregisterPlugin } = await import('../server/plugins/registry.mjs')
+    const sent = []
+    let onSend = null   // what a slow channel holds up, see the check with two runs
+    registerPlugin({ id: 'e2e-ladder', kind: 'notifier', label: 'E2E Ladder', async send(m) { sent.push(m); await onSend?.(m); return { ok: true } } })
+    const sentAbout = (id) => sent.filter(m => m.runId === id).map(m => String(m.text))
+
+    /** Ticks past the deadline, five seconds apart, each waiting for the merge job it may have queued. */
+    const ticks = async (id, n = 15) => {
+      for (let i = 0; i < n; i++) {
+        await integrate.integrateTick(Date.now() + 10 * 60_000 + i * 5_000)
+        await waitFor(() => lauf(id).finish_state !== 'merging', { what: 'the merge job is through', timeoutMs: 30_000 })
+      }
+    }
+    /** A run whose first merge check was red, still inside the gate. */
+    let nr = 0
+    const redRun = async (fields = {}) => {
+      rmSync(green, { force: true }); sent.length = 0
+      await repoMerge({ finish_timeout_min: '1', merge_max_attempts: '0', merge_check: RED, ...fields })
+      const l = await mergeRun()
+      await writeAndCommit(l.wt, `ladder-${++nr}.txt`, 'x\n', `E2E: red check ${nr}`)
+      await sendReport(l.id, { kind: 'done', text: 'done, says the agent' })
+      await waitFor(() => lauf(l.id).finish_state === 'check_failed', { what: 'the first check is red', timeoutMs: 30_000 })
+      equal(checks(l.id), 1, 'checked once in the gate')
+      return l
+    }
+    const moveBase = async (name) => {
+      await g(REPO, 'fetch', 'origin')
+      await g(REPO, 'reset', '--hard', 'origin/main')
+      await writeAndCommit(REPO, name, 'moved\n', `E2E: ${name}`)
+      await g(REPO, 'push', '-q', 'origin', 'main')
+    }
+    /** Blocked, with exactly one incident and exactly one message that says "check" and not "conflict" — and it stays that way. */
+    const blockedOnce = async (id) => {
+      await waitFor(() => sentAbout(id).some(x => x.startsWith('🔴')), { what: 'the operator is told', timeoutMs: 30_000 })
+      await ticks(id, 3)
+      equal(lauf(id).merge_status, 'blocked_error', 'blocked, and not as a conflict')
+      equal(lauf(id).finish_state, null, 'out of the loop')
+      equal(count(id, 'merge_blocked'), 1, 'blocked once')
+      equal(incidentsOf(id).length, 1, 'one incident')
+      equal(incidentsOf(id)[0].anzahl, 1, 'which occurred once')
+      contains(incidentsOf(id)[0].beleg, 'merge check red', 'and names the check')
+      equal(incidentsOf(id)[0].notify_at, null, 'and does not page a second time after the grace period')
+      const texts = sentAbout(id).filter(x => x.startsWith('🔴'))
+      equal(texts.length, 1, `one message to the operator (${texts.map(x => x.split('\n')[0]).join(' | ')})`)
+      contains(texts[0], 'the merge check stays red', 'it names the reason')
+      contains(texts[0], 'BUILD FAILURE in the subfolder', 'with the output')
+      isFalse(/could not be merged|conflicts with/.test(texts[0]), 'and claims no conflict')
+      return texts[0]
+    }
+
+    try {
+      let blocked = null
+      await check('a merge check that stays red: no repeat while nothing changed, one incident, one message', async () => {
+        const l = blocked = await redRun()
+        // This process never saw the first check (the hub ran it), like a hub
+        // after a restart: the stored failure keeps it from being repeated.
+        await integrate.integrateTick(Date.now() + 5_000)
+        equal(`${lauf(l.id).finish_state} ${checks(l.id)}`, 'check_failed 1', 'inside the deadline it waits for the agent')
+        await ticks(l.id)
+        equal(checks(l.id), 1, 'fifteen passes after the deadline: the same tip on the same base is not checked again')
+        equal(count(l.id, 'finish_escalated'), 1, 'escalated once')
+        equal(lauf(l.id).status, 'done', 'the run left the gate')
+        await blockedOnce(l.id)
+        const page = await (await fetchPath(`/runs/${l.id}`)).text()
+        contains(page, 'BUILD FAILURE in the subfolder', 'the detail page says why')
+        contains(page, `/api/runs/${l.id}/merge"`, 'and offers "Merge now"')
+      })
+
+      await check('"Merge now" still works: still red blocks again at once, green merges and closes the incident', async () => {
+        sent.length = 0
+        isTrue((await integrate.mergeByHand(blocked.id)).merging, 'accepted')
+        // The message is the last thing a block does.
+        await waitFor(() => sentAbout(blocked.id).length === 1, { what: 'blocked again, and said so', timeoutMs: 30_000 })
+        await ticks(blocked.id, 5)
+        equal(checks(blocked.id), 2, 'one click, one check')
+        equal(count(blocked.id, 'merge_blocked'), 2, 'one answer to it')
+        equal(sentAbout(blocked.id).length, 1, 'and one message')
+        equal(incidentsOf(blocked.id).length, 1, 'still the same incident')
+        writeFileSync(green, '')
+        const j = await (await postForm(`/api/runs/${blocked.id}/merge`, {})).json()
+        isTrue(j.ok, `accepted through the button's route (${JSON.stringify(j)})`)
+        await waitFor(() => lauf(blocked.id).merge_status === 'merged', { what: 'merged by hand', timeoutMs: 30_000 })
+        isTrue(!!incidentsOf(blocked.id)[0].geloest_am, 'the incident is closed')
+        equal(lauf(blocked.id).merge_failure, null, 'and the failure forgotten')
+      })
+
+      await check('the base branch moved: one automatic retry — which merges when it is green', async () => {
+        const l = await redRun()
+        await moveBase('ladder-base-1.txt')
+        writeFileSync(green, '')
+        await ticks(l.id, 3)
+        await waitFor(() => lauf(l.id).merge_status === 'merged', { what: 'merged by the retry', timeoutMs: 30_000 })
+        equal(checks(l.id), 2, 'one retry')
+        equal(count(l.id, 'merge_blocked'), 0, 'nobody was called')
+      })
+
+      await check('the base branch moved and the check stays red: a conflict run within the limit, told the real reason, then a human', async () => {
+        const l = await redRun({ merge_max_attempts: '2' })
+        await moveBase('ladder-base-2.txt')
+        await ticks(l.id)
+        for (const n of [1, 2]) {
+          await waitFor(() => lauf(l.id).merge_attempts === n, { what: `conflict run ${n} took over`, timeoutMs: 30_000 })
+          await ticks(l.id, 3)
+          // One retry for the moved base, then one per ended conflict run.
+          equal(checks(l.id), 1 + n, `checks before conflict run ${n}, whatever the number of passes`)
+          const all = db.prepare('SELECT * FROM runs WHERE resolves_run_id=? ORDER BY rowid').all(l.id)
+          equal(all.length, n, 'one conflict run at a time')
+          const r = all.at(-1)
+          await sessionMerken(r.id)
+          equal(lauf(l.id).merge_status, 'resolving', 'it has the work now')
+          const prompt = readFileSync(join(SB, 'runs', r.id, 'prompt.md'), 'utf8')
+          contains(prompt, 'git merges it without a conflict, but the merge check', 'its task names the red check')
+          contains(prompt, 'BUILD FAILURE in the subfolder', 'with the output')
+          // It ends without delivering: one more look, because it may have repaired
+          // something no commit can carry. Written by hand and not through /kill,
+          // which would let the hub process escalate as well; its end arrives
+          // several times, as it does there.
+          db.prepare(`UPDATE runs SET status='failed', ended_at=datetime('now') WHERE id=?`).run(r.id)
+          await Promise.all([integrate.resolverEnded(r), integrate.resolverEnded(r), ticks(l.id)])
+          await integrate.resolverEnded(r)
+        }
+        const start = sentAbout(l.id).find(x => x.startsWith('🟡')) ?? ''
+        contains(start, 'the merge check stays red', 'the message about the start names the check too')
+        isFalse(start.includes('conflicts with'), 'and claims no conflict')
+        contains(await blockedOnce(l.id), '2 conflict run(s) tried', 'the attempts are counted in the message')
+        equal(checks(l.id), 4, 'gate, moved base, and one per conflict run')
+        equal(db.prepare('SELECT count(*) c FROM runs WHERE resolves_run_id=?').get(l.id).c, 2, 'no third conflict run')
+        equal(count(l.id, 'finish_escalated'), 6, 'three causes and their three retries — and no more')
+      })
+
+      await check('a hub that restarts in the middle of the retry goes on up the ladder, not round again', async () => {
+        const l = await redRun()
+        // What the database holds when the hub dies while the retry's check runs.
+        db.prepare(`UPDATE runs SET status='done', finish_state='merging', merge_status='merging',
+          finish_started_at=datetime('now','-2 hours') WHERE id=?`).run(l.id)
+        await ticks(l.id)
+        equal(checks(l.id), 2, 'the interrupted retry is run once')
+        await blockedOnce(l.id)
+      })
+
+      await check('the agent leaves while the check is red: escalated at once, and only once', async () => {
+        const l = await redRun()
+        // The dead pane and the closed session both report it, and the deadline is over as well.
+        await Promise.all([integrate.escalate(l.id, 'agent_gone'), integrate.escalate(l.id, 'agent_gone'),
+          integrate.integrateTick(Date.now() + 10 * 60_000)])
+        await ticks(l.id, 5)
+        equal(checks(l.id), 1, 'nothing changed, nothing is checked again')
+        equal(count(l.id, 'finish_escalated'), 1, 'one escalation')
+        await blockedOnce(l.id)
+      })
+
+      await check('two runs expire together and the first takes long: the second is still escalated once', async () => {
+        const a = await redRun(), b = await redRun()
+        let release
+        const held = new Promise(r => { release = r })
+        onSend = (m) => m.runId === a.id ? held : null
+        try {
+          // The pass has both runs on its list and hangs at the first one's message …
+          const pass = integrate.integrateTick(Date.now() + 10 * 60_000)
+          await waitFor(() => sentAbout(a.id).length === 1, { what: 'the first run\'s message is under way', timeoutMs: 30_000 })
+          // … while the second one's agent goes, and the timer fires again.
+          await Promise.all([integrate.escalate(b.id, 'agent_gone'), integrate.integrateTick(Date.now() + 10 * 60_000 + 5_000)])
+          equal(lauf(b.id).merge_status, 'blocked_error', 'the second run is through')
+          release()
+          await pass
+        } finally { onSend = null; release() }
+        for (const l of [a, b]) {
+          await blockedOnce(l.id)
+          equal(count(l.id, 'finish_escalated'), 1, 'escalated once')
+        }
+      })
+
+      await check('the worktree is gone: a human hears it, instead of a conflict run that can never start', async () => {
+        const l = await redRun({ merge_max_attempts: '2' })
+        await sh('git', ['-C', REPO, 'worktree', 'remove', '--force', l.wt])
+        await ticks(l.id)
+        equal(lauf(l.id).merge_status, 'blocked_error', 'blocked')
+        equal(`${count(l.id, 'merge_blocked')} ${incidentsOf(l.id).length} ${sentAbout(l.id).length}`, '1 1 1', 'one block, one incident, one message')
+        contains(sentAbout(l.id)[0], 'commits cannot be read', 'which says why')
+        const again = await integrate.mergeByHand(l.id)
+        equal(again.ok, false, '"Merge now" has nothing to read and says so')
+        equal(lauf(l.id).merge_status, 'blocked_error', 'and does not turn the lost work into "nothing to merge"')
+      })
+
+      await check('the agent reports again during the retry: the check is its to fix, with a new deadline', async () => {
+        const l = await redRun()
+        db.prepare(`UPDATE runs SET status='done', followup_open=1, finish_state='merging', merge_status='merging',
+          finish_started_at=datetime('now','-2 hours') WHERE id=?`).run(l.id)
+        await sendReport(l.id, { kind: 'done', text: 'fixed, I think' })
+        await waitFor(() => lauf(l.id).finish_state === 'check_failed', { what: 'red again', timeoutMs: 30_000 })
+        await integrate.integrateTick()
+        equal(`${lauf(l.id).finish_state} ${count(l.id, 'finish_escalated')}`, 'check_failed 0', 'it gets its time')
+        await postForm(`/api/runs/${l.id}/kill`, {})
+        await ticks(l.id, 3)
+      })
+
+      await check('a real hub restart: an overdue red check and an escalation cut short both end with one block', async () => {
+        const overdue = await redRun(), cut = await redRun()
+        db.prepare(`UPDATE runs SET finish_started_at=datetime('now','-2 hours') WHERE id=?`).run(overdue.id)
+        await stopHub()
+        try {
+          // The hub died after taking the run out of the gate and before anybody was told.
+          const { default: own } = await import('../server/db.mjs')
+          own.prepare(`UPDATE runs SET status='done', finish_state=NULL, merge_status='merging', escalation='retry_failed' WHERE id=?`).run(cut.id)
+          // This once with the integrator's own timer ON in the hub process.
+          await startHub({ env: { FREILAUF_INTEGRATOR_OFF: '0' } })
+          for (const l of [overdue, cut]) {
+            await waitFor(() => ereignisse(l.id).includes('notified:merge_blocked'), { what: 'the operator is told', timeoutMs: 30_000 })
+          }
+          await new Promise(r => setTimeout(r, 6_000))   // at least one more pass of its timer
+          for (const l of [overdue, cut]) {
+            equal(`${lauf(l.id).merge_status} ${lauf(l.id).escalation}`, 'blocked_error null', 'blocked, nothing left under way')
+            equal(`${count(l.id, 'merge_blocked')} ${count(l.id, 'notified:merge_blocked')} ${incidentsOf(l.id).length}`, '1 1 1', 'one block, one message, one incident')
+            equal(checks(l.id), 1, 'and the check was not run again')
+          }
+        } finally {
+          await stopHub()
+          await startHub()
+        }
+      })
+
+      await check('a merge or a skip by hand settles a run whose cut-short escalation is still waiting its turn', async () => {
+        const first = await redRun(), merged = await redRun(), skipped = await redRun()
+        for (const l of [first, merged, skipped]) {
+          db.prepare(`UPDATE runs SET status='done', finish_state=NULL, merge_status='blocked_error', escalation='retry_failed' WHERE id=?`).run(l.id)
+        }
+        let release
+        const held = new Promise(r => { release = r })
+        onSend = (m) => m.runId === first.id ? held : null
+        try {
+          const resuming = integrate.resumeEscalations()
+          await waitFor(() => sentAbout(first.id).length === 1, { what: 'the first one\'s message is under way', timeoutMs: 30_000 })
+          writeFileSync(green, '')
+          isTrue((await integrate.mergeByHand(merged.id)).merging, 'merged by hand meanwhile')
+          await waitFor(() => lauf(merged.id).merge_status === 'merged', { what: 'merged', timeoutMs: 30_000 })
+          integrate.skipMerge(skipped.id)
+          release()
+          await resuming
+        } finally { onSend = null; release() }
+        equal(`${lauf(merged.id).merge_status} ${lauf(skipped.id).merge_status}`, 'merged skipped_by_operator', 'both stay as the operator left them')
+        for (const l of [merged, skipped]) {
+          equal(count(l.id, 'finish_escalated') + count(l.id, 'merge_blocked'), 0, 'not escalated again')
+          equal(sentAbout(l.id).filter(x => x.startsWith('🔴')).length, 0, 'and nobody is called')
+        }
+      })
+
+      await check('a follow-up with a red check ends the same way, and is closed', async () => {
+        writeFileSync(green, ''); sent.length = 0
+        await repoMerge({ finish_timeout_min: '1', merge_max_attempts: '0', merge_check: RED })
+        const l = await mergeRun()
+        await writeAndCommit(l.wt, 'ladder-follow-a.txt', 'a\n', 'E2E: first part')
+        await sendReport(l.id, { kind: 'done', text: 'first part' })
+        await waitFor(() => lauf(l.id).merge_status === 'merged', { what: 'the first part is merged', timeoutMs: 30_000 })
+        rmSync(green, { force: true })
+        await writeAndCommit(l.wt, 'ladder-follow-b.txt', 'b\n', 'E2E: second part')
+        await sendReport(l.id, { kind: 'done', text: 'second part' })
+        await waitFor(() => lauf(l.id).finish_state === 'check_failed', { what: 'the follow-up is red', timeoutMs: 30_000 })
+        equal(lauf(l.id).followup_open, 1, 'the follow-up is in the gate')
+        await ticks(l.id)
+        await waitFor(() => lauf(l.id).followup_open === 0, { what: 'the follow-up is over', timeoutMs: 30_000 })
+        equal(checks(l.id), 2, 'one check per report')
+        equal(count(l.id, 'followup_done'), 1, 'closed once')
+        await blockedOnce(l.id)
+      })
+
+      await check('a run the operator ends while its check runs stays ended', async () => {
+        await redRun().then(l => postForm(`/api/runs/${l.id}/kill`, {}))
+        writeFileSync(hold, '')
+        const l = await mergeRun()
+        await writeAndCommit(l.wt, 'ladder-killed.txt', 'x\n', 'E2E: killed in the check')
+        await sendReport(l.id, { kind: 'done', text: 'done' })
+        await waitFor(() => checks(l.id) === 1, { what: 'the check is running', timeoutMs: 30_000 })
+        await postForm(`/api/runs/${l.id}/kill`, {})
+        rmSync(hold, { force: true })
+        await waitFor(() => ereignisse(l.id).includes('finish_check_failed'), { what: 'the check ended red', timeoutMs: 30_000 })
+        await ticks(l.id, 5)
+        equal(lauf(l.id).status, 'aborted', 'still aborted')
+        equal(`${lauf(l.id).finish_state} ${lauf(l.id).merge_status}`, 'null unmerged_commits', 'not put back into the gate')
+        equal(count(l.id, 'finish_escalated') + count(l.id, 'merge_blocked'), 0, 'and nobody is called')
+      })
+
+      // The same circle without any merge check: a push the remote refuses reads
+      // "rejected", which the integrator treats as a conflict — on a branch that
+      // merges cleanly, so the escalation kept finding it mergeable.
+      await check('a push the remote refuses ends with one message in git\'s words, and starts no conflict run', async () => {
+        sent.length = 0
+        await repoMerge({ finish_timeout_min: '1', merge_max_attempts: '2' })
+        const hook = join(ORIGIN, 'hooks', 'pre-receive')
+        const hookLog = join(SB, 'pre-receive.log')
+        const l = await mergeRun()
+        await writeAndCommit(l.wt, 'ladder-refused.txt', 'x\n', 'E2E: refused by the remote')
+        mkdirSync(dirname(hook), { recursive: true })
+        writeFileSync(hook, `#!/bin/sh\nwhile read o n ref; do [ "$ref" = refs/heads/main ] && { echo x >> '${hookLog}'; echo 'main is protected here'; exit 1; }; done\nexit 0\n`)
+        chmodSync(hook, 0o755)
+        try {
+          await sendReport(l.id, { kind: 'done', text: 'done' })
+          await waitFor(() => lauf(l.id).finish_state === 'awaiting_merge', { what: 'refused twice', timeoutMs: 30_000 })
+          await ticks(l.id)
+          await waitFor(() => sentAbout(l.id).length > 0, { what: 'the operator is told', timeoutMs: 30_000 })
+          await ticks(l.id, 3)
+          equal(readFileSync(hookLog, 'utf8').trim().split('\n').length, 4, 'two pushes in the gate, two in the one retry')
+          equal(lauf(l.id).merge_status, 'blocked_error', 'then a human')
+          equal(count(l.id, 'merge_blocked'), 1, 'once')
+          equal(incidentsOf(l.id).length, 1, 'one incident')
+          equal(count(l.id, 'resolver_pending'), 0, 'there is no conflict a conflict run could resolve')
+          const texts = sentAbout(l.id)
+          equal(texts.length, 1, 'one message')
+          contains(texts[0], 'main is protected here', 'with the sentence of the remote')
+        } finally {
+          rmSync(hook, { force: true })
+        }
+      })
+    } finally {
+      unregisterPlugin('e2e-ladder')
+      rmSync(hold, { force: true })
+      await repoMerge()
+    }
+  }
+
   // ---- 12. an end somebody asked for stays an abort ----
   await check('killing a run in the gate aborts it — that end WAS asked for', async () => {
     const l = await mergeRun()

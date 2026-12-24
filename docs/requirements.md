@@ -451,8 +451,8 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
 - One job queue per repo; merges happen in the hub's own detached worktree
   under `FREILAUF_INTEGRATE_DIR` with the repo's extras applied; `merge
   --no-ff`, optional `merge_check` on the merged result, `push origin
-  HEAD:{base}`; a rejected push retries once, a second rejection is a
-  conflict; any other push failure waits on a due time honoured by the loop
+  HEAD:{base}`; a rejected push retries once, a second rejection goes
+  back to the agent like a conflict; any other push failure waits on a due time honoured by the loop
   (never a timer of its own), five failures escalate. Only after the push is
   the run `done`, are others told and flows fired — except under code review,
   where the run is `done` on submission and the merge follows the approval.
@@ -462,6 +462,23 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
   `failureExcerpt()`, which keeps both ends), `blocked_no_remote`,
   `unmerged_*` for `failed`/`aborted` (never merged automatically, named,
   backed up, buttons on the detail page).
+- The ladder ends: a merge attempt that fails outside the gate (the escalation's
+  own retry, "Merge now") goes up the ladder and never back into the gate, whose
+  deadline is over (`nextAfterFailure()`). `retryWorthwhile()` allows one retry
+  per escalation and one per ended conflict run; a red check is repeated only
+  when tip, base or command changed or a conflict run has ended. What the last
+  attempt broke on is `runs.merge_failure`, in the database, so a restart neither
+  repeats the check nor starts the count again.
+- No escalation ends without an outcome: merging, a conflict run, or a block
+  somebody is told about. `runs.escalation` holds its reason until then, and
+  `resumeEscalations()` finishes at startup what a dying hub left half done.
+- A red merge check ends as `blocked_error` and is named as such in the message,
+  the incident and the conflict run's task, never as a conflict; a push or merge
+  that git refuses without a conflict gets no conflict run.
+- One block is one incident and one message: `merge_blocked` does not page by
+  itself (`noNotify`), and `escalate()` runs once per run and cause, because the
+  end of an agent or of a conflict run is reported over several paths;
+  `integrateTick()` has a re-entrancy guard and reads each run again before it acts.
 - A conflict run is an ordinary single run on its own `resolve/<short id>`
   branch, its setup from Settings → Merge via `setupToFormBody()`; it never
   starts a conflict run, never notifies, fires no flows

@@ -47,6 +47,8 @@ change are in `AGENTS.md`.
   on conflict, the paths on stdout, no worktree touched.
 - A `.gitignore` rule with a trailing slash does not match a symlink; write it
   without the slash for linked worktree extras.
+- A push refused by a hook or a protected branch prints `rejected` like a
+  non-fast-forward does; only a clean `merge-tree` tells that it is no conflict.
 - `git push` touches no working tree; `merge`/`checkout`/`reset` in the
   operator's checkout lose work.
 - An emptied `.git/config` on a sha256 repository makes `ls-remote` answer

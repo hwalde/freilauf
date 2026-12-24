@@ -34,8 +34,8 @@ export function followUpActive(run) {
 
 /**
  * Is a finished run's agent still expected to do something? A follow-up, or work the
- * hub has not merged: the finish gate gives up after a while and calls the run done,
- * and goes on asking its agent to clean up or to fix a failed merge check. `mergeMode` is the
+ * hub has not merged: the finish gate gives up after a while and calls the run done
+ * while its work still waits for somebody. `mergeMode` is the
  * repo's. A failed or aborted run without a follow-up owes nothing.
  */
 export function finishedButOwesWork(run, mergeMode) {
