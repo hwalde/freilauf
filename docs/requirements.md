@@ -623,6 +623,9 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
   digest is switched on does not fire.
 - The digest reads only assessed notes (`done`, `fallback`); one still
   waiting for its result belongs to a later digest.
+- An open problem ends with the agent's next good run, also a supervisor's
+  finished round, which has no note; a bad assessment is not told once a later
+  one of the same run is good (a report that arrived after the run was closed).
 - The digest prompt never holds a report: at most five summaries per agent,
   routine agents only as `routine_count`; `quiet`, `open_days`, the counts and
   the missed starts are computed by the hub; what waits for the operator is

@@ -81,18 +81,29 @@ export function markDigestSince(wasOn) {
 // ---------------------------------------------------------------------------
 
 const NOT_OK = ['failed', 'partial', 'unclear']
+const OK = ['success', 'no_change']
 
 /**
  * The assessed notes of a period. A note still waiting for its result (the run
  * is in the gate, its session still busy) is not "no result" — it belongs to
  * the digest after it was assessed.
+ *
+ * A run can be assessed more than once in a period: closed without a report,
+ * then the report arrives as a follow-up. Once such a later assessment is good,
+ * the bad one before it is settled and must not be told as a problem.
  */
 function notesIn(startDb, endDb) {
-  return db.prepare(`SELECT n.*, r.agent_id, r.title, r.repo_id, r.status AS run_status, r.started_at, r.ended_at, r.cost_usd
+  const rows = db.prepare(`SELECT n.*, r.agent_id, r.title, r.repo_id, r.status AS run_status, r.started_at, r.ended_at, r.cost_usd, r.supervisor
     FROM report_notes n JOIN runs r ON r.id = n.run_id
     WHERE n.kind IN ('report','event') AND n.created_at >= ? AND n.created_at < ? AND r.resolves_run_id IS NULL
       AND n.state IN ('done','fallback')
     ORDER BY n.id`).all(startDb, endDb)
+  const lastGood = new Map()
+  for (const n of rows) if (OK.includes(n.result)) lastGood.set(n.run_id, n.id)
+  // A resumed supervisor round that then ended `done` leaves no good note.
+  const settled = (n) => lastGood.get(n.run_id) > n.id ||
+    (n.supervisor === 1 && n.run_status === 'done' && n.ended_at > n.created_at)
+  return rows.filter(n => !NOT_OK.includes(n.result) || !settled(n))
 }
 
 /** The agent's latest purpose sentence, as the deputy wrote it. */
@@ -105,10 +116,18 @@ function agentPurpose(agentId) {
  * The open problem of an agent: its newest assessments, counted back while
  * they did not succeed with the same cause. `days` is whole days since the
  * first of them — what "day n" in the digest is built from.
+ *
+ * A supervisor round that ended `done` has no note (`roundQuiet()` in
+ * server/triage.mjs), so its end counts as the success it is; without that, a
+ * supervisor's problem could never close.
  */
 export function openProblem(agentId, nowMs = Date.now()) {
-  const rows = db.prepare(`SELECT n.result, n.cause, n.created_at FROM report_notes n JOIN runs r ON r.id = n.run_id
-    WHERE r.agent_id=? AND n.kind IN ('report','event') AND n.result IS NOT NULL ORDER BY n.id DESC LIMIT 50`).all(agentId)
+  const rows = db.prepare(`SELECT n.result, n.cause, n.created_at, n.id AS note_id FROM report_notes n JOIN runs r ON r.id = n.run_id
+      WHERE r.agent_id=@agentId AND n.kind IN ('report','event') AND n.result IS NOT NULL
+    UNION ALL
+    SELECT 'success', NULL, r.ended_at, 0 FROM runs r
+      WHERE r.agent_id=@agentId AND r.supervisor = 1 AND r.status = 'done' AND r.ended_at IS NOT NULL
+    ORDER BY created_at DESC, note_id DESC LIMIT 50`).all({ agentId })
   if (!rows.length || !NOT_OK.includes(rows[0].result)) return null
   const cause = rows[0].cause ?? 'unknown'
   let first = rows[0]

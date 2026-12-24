@@ -14694,6 +14694,52 @@ process.stdout.write(JSON.stringify(out))
       equal(dg.openProblem(hourly.id), null, 'a success closes it')
     })
 
+    await check('openProblem: a supervisor round that ended well closes the problem, though it has no note', () => {
+      db.prepare(`INSERT INTO agents(repo_id, name, harness, prompt, branch_mode, supervisor) VALUES(?, 'overseer', 'claude', 'p', 'keiner', 1)`).run(repoId)
+      const agentId = db.prepare(`SELECT id FROM agents WHERE name='overseer'`).get().id
+      let i = 0
+      const round = (status, daysAgo) => {
+        const id = `ovs${String(++i).padStart(5, '0')}-aaaa-bbbb-cccc-000000000000`
+        db.prepare(`INSERT INTO runs(id, repo_id, agent_id, status, harness, prompt, branch_mode, expected_minutes, supervisor, ended_at)
+          VALUES(?,?,?,?,'claude','p','keiner',45,1,datetime('now', ?))`).run(id, repoId, agentId, status, `-${daysAgo} days`)
+        if (status !== 'done') {
+          db.prepare(`INSERT INTO report_notes(run_id, result, cause, state, created_at) VALUES(?, 'failed', 'credentials', 'done', datetime('now', ?))`).run(id, `-${daysAgo} days`)
+        }
+      }
+      round('aborted', 8); round('aborted', 7)
+      equal(dg.openProblem(agentId).count, 2, 'two failed rounds in a row')
+      round('done', 6)
+      equal(dg.openProblem(agentId), null, 'a finished round closes it')
+      round('aborted', 1)
+      const p = dg.openProblem(agentId)
+      equal(`${p.count}|${p.days}`, '1|2', 'a new failure starts counting anew, not from before the good round')
+      const end = Date.now() + 60_000
+      const told = () => dg.buildDigestInput(end - 3 * 86_400_000, end).facts.problems.some(x => x.name === 'overseer')
+      isTrue(told(), 'the open failure is told')
+      db.prepare(`UPDATE runs SET status='done', ended_at=datetime('now') WHERE agent_id=? AND status='aborted' AND ended_at > datetime('now','-2 days')`).run(agentId)
+      equal(dg.openProblem(agentId), null, 'the failed round resumed and finished: closed, though its old note says failed')
+      isFalse(told(), 'and its old note is not told any more')
+    })
+
+    await check('buildDigestInput: a report that arrives late settles the "no report" before it', () => {
+      const add = (name, notes) => {
+        db.prepare(`INSERT INTO agents(repo_id, name, harness, prompt, branch_mode) VALUES(?, ?, 'claude', 'p', 'keiner')`).run(repoId, name)
+        const agentId = db.prepare('SELECT id FROM agents WHERE name=?').get(name).id
+        const id = `${name}-aaaa-bbbb-cccc-000000000000`
+        db.prepare(`INSERT INTO runs(id, repo_id, agent_id, status, harness, prompt, branch_mode, expected_minutes) VALUES(?,?,?,'done','claude','p','keiner',45)`).run(id, repoId, agentId)
+        notes.forEach(([result, summary], seq) => db.prepare(`INSERT INTO report_notes(run_id, seq, result, cause, state, attention, summary, created_at)
+          VALUES(?,?,?,'none','done','info',?,datetime('now'))`).run(id, seq, result, summary))
+      }
+      add('late0001', [['unclear', 'LATE no report'], ['success', 'LATE all six tasks done']])
+      add('late0002', [['success', 'TURNED fine at first'], ['failed', 'TURNED broken afterwards']])
+      const end = Date.now() + 60_000
+      const { prompt, facts } = dg.buildDigestInput(end - 86_400_000, end)
+      isFalse(prompt.includes('LATE no report'), 'the settled assessment is not told')
+      contains(prompt, 'LATE all six tasks done', 'the later one is')
+      isFalse(facts.problems.some(p => p.summary.startsWith('LATE')), 'and it is no problem')
+      isTrue(facts.problems.some(p => p.summary === 'TURNED broken afterwards'), 'a failure after a success stays one')
+    })
+
     await import('../server/flows/db.mjs')
     await check('chainLines: a flow on an agent that starts another agent, nested', () => {
       db.prepare(`INSERT INTO agents(repo_id, name, harness, prompt, branch_mode) VALUES(?, 'fixer', 'claude', 'p', 'keiner')`).run(repoId)

@@ -16,6 +16,15 @@ day at the top — the same shape a Keep-a-Changelog release section has, with t
 date doing the work the version number does elsewhere. A day with no section is
 a day on which nothing was released.
 
+## 2026-12-24
+
+### Fixed
+
+- **The daily digest no longer reports problems that are over.** A supervisor's
+  problem stayed open forever, with a growing "day n", because its good rounds
+  are deliberately silent; they now close it. And a run whose report arrives
+  after it was closed is told by that report, not as "no report".
+
 ## 2026-12-23
 
 ### Fixed
