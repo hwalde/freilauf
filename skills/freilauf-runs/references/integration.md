@@ -62,7 +62,8 @@ operator's checkout: git refuses to push into a checked-out branch, and
 Then `git merge --no-ff` (always, so every run is findable as a merge commit),
 the optional `repos.merge_check` on the merged result, and
 `git push origin HEAD:<base>`. A rejected push is retried once from the top;
-a second rejection counts as a conflict.
+a second rejection goes back to the agent like a conflict, and after the
+deadline, when the branch still merges cleanly, ends as `blocked_error`.
 
 **There is no state "merged, but only locally."** A merge that cannot be pushed
 is thrown away (`reset --hard origin/<base>`) and escalated. Only after the push
@@ -83,7 +84,7 @@ running agents of the repo learn that the base branch moved, and do the
 | `nothing` | the run committed nothing | nothing |
 | `blocked_dirty` | worktree still dirty | `/merge leftovers=commit` or `/merge leftovers=discard`, or fix it by hand |
 | `blocked_conflict` | conflicts, and the attempt limit is used up | resolve by hand, then `/merge` |
-| `blocked_error` | git / network / auth failure | fix, then `/merge` retries |
+| `blocked_error` | git / network / auth failure, or a merge check that stays red (the `merge_error` event and the detail page say which) | fix, then `/merge` retries |
 | `blocked_no_remote` | the repo has no `origin` | add one; the hub never merges in the operator's checkout |
 | `skipped_by_operator` | `/merge-skip` was used | nothing |
 | `unmerged_commits` / `unmerged_dirty` / `unmerged_both` | the run ended `failed`/`aborted` — never merged automatically, but **named and backed up** as a branch | the operator decides: `/merge`, `/merge leftovers=…`, or `/merge-skip` |

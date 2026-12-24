@@ -249,6 +249,8 @@ addColumn('runs', 'merge_status', 'TEXT')
 addColumn('runs', 'merged_sha', 'TEXT')
 addColumn('runs', 'merged_at', 'TEXT')
 addColumn('runs', 'merge_attempts', 'INTEGER NOT NULL DEFAULT 0')
+addColumn('runs', 'merge_failure', 'TEXT')       // JSON: what the last attempt broke on, mergeFailure() in integrate.mjs; NULL once merged
+addColumn('runs', 'escalation', 'TEXT')          // the reason of an escalation under way; found set at startup = the hub died in it
 addColumn('runs', 'resolver_run_id', 'TEXT')     // the conflict run working for this run
 addColumn('runs', 'resolves_run_id', 'TEXT')     // set on a conflict run: the run it works for
 // ---- code review (server/review.mjs): 'inherit' | 'on' | 'off', no CHECK ----

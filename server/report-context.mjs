@@ -145,7 +145,7 @@ export function sizeText(run) {
     kept_on_branch: 'kept on its branch, not merged',
     in_review: 'waiting in code review',
     changes_requested: 'code review asked for changes',
-    resolving: 'a conflict run is resolving a merge conflict',
+    resolving: 'a conflict run is making the branch mergeable (a conflict, or a red merge check)',
     approved: 'approved in review, merge pending',
   }
   if (words[ms]) return words[ms]

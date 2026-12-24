@@ -8356,6 +8356,44 @@ print(json.dumps([m.body_from_row(dict(row, supervisor=1)), m.body_from_row(dict
     isFalse(/\{[a-z_]+\}/.test(p), 'no placeholder left over')
   })
 
+  await check('a value is put in as it stands, whatever `$` it carries', () => {
+    equal(ig.fill('<{x}|{y}>', { x: "a $& b $' c $$", y: 1 }), "<a $& b $' c $$|1>", 'no replacement pattern is interpreted')
+  })
+
+  await check('the escalation repeats a merge only when something changed, and never repeats a retry', () => {
+    const now = { tip: 't1', base: 'b1', check: 'make test' }
+    const red = { why: 'check', ...now, detail: 'x' }
+    const may = (failure, reason, change = {}) => ig.retryWorthwhile(failure, { ...now, ...change, reason })
+    for (const reason of ['timeout', 'agent_gone']) {
+      isTrue(may(null, reason), `${reason}: never tried yet`)
+      isFalse(may(red, reason), `${reason}: the same check on the same state`)
+      isTrue(may(red, reason, { tip: 't2' }), `${reason}: the branch moved`)
+      isTrue(may(red, reason, { base: 'b2' }), `${reason}: the base branch moved`)
+      isTrue(may(red, reason, { check: 'make quick' }), `${reason}: another command`)
+      isTrue(may({ why: 'git', ...now }, reason), `${reason}: a git failure names nothing to compare`)
+    }
+    isTrue(may(red, 'resolver_failed'), 'a conflict run has worked in between')
+    for (const failure of [null, red, { why: 'git', ...now }]) {
+      isFalse(may(failure, 'retry_failed', { tip: 't2', base: 'b2' }), 'a retry is never followed by a retry, even if the base moved again')
+    }
+  })
+
+  await check('the stored merge failure reads back, and a missing or broken one is none', () => {
+    equal(ig.mergeFailure({ merge_failure: '{"why":"check","tip":"t"}' }).tip, 't', 'read back')
+    for (const run of [null, {}, { merge_failure: null }, { merge_failure: '' }, { merge_failure: '{broken' }]) {
+      equal(ig.mergeFailure(run), null, JSON.stringify(run))
+    }
+  })
+
+  await check('the message about a red merge check names the check and no conflict', () => {
+    const m = ig.fill(ig.T_BLOCKED_CHECK, { branch: 'agent/x', base: 'main', attempts: 2, resume_cmd: 'claude --resume y',
+      merge_check: 'mvn verify', output_tail: 'BUILD FAILURE' })
+    for (const part of ['agent/x', 'main', 'mvn verify', 'BUILD FAILURE', '2 conflict run(s) tried', 'Merge now']) contains(m, part, part)
+    const r = ig.fill(ig.T_RESOLVING_CHECK, { title: 'T', base: 'main', resolver_short: 'abc', branch: 'resolve/x', attempt: 1, max: 2 })
+    isFalse(/\{[a-z_]+\}/.test(m + r), 'no placeholder left over')
+    isFalse(/could not be merged|conflicts with/.test(m + r), 'neither claims a conflict')
+  })
+
   await check('a long report is cut and says where the whole one is', () => {
     const kurz = ig.truncateReport({ id: 'r1', report_md: 'short' }, 20)
     equal(kurz, 'short', 'a short report is passed through')
