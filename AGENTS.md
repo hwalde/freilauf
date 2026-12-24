@@ -120,7 +120,7 @@ only `PASS` ends the task.
 | Plugins, credentials, discovery, welcome | `server/plugins/`, `server/harnesses/`, `server/providers/`, `server/notifiers/`, `server/welcome.mjs` | Plugins (+ `docs/plugins.md`) |
 | The hub's own LLM calls, titles, alerts | `server/llm/`, `server/title.mjs` | LLM layer |
 | Usage, balances, OpenRouter routing | `server/usage.mjs`, `server/claude-usage.mjs`, `server/balances.mjs`, `server/providers/openrouter-routing.mjs` | Quota and gates |
-| Repos, archive, panels, read API | `server/web.mjs`, `server/panels.mjs`, `server/read-api.mjs`, `bin/fl-api` | Repos and archive; Panels |
+| Repos, archive, panels, read API | `server/web.mjs`, `server/archive.mjs`, `server/panels.mjs`, `server/read-api.mjs`, `bin/fl-api` | Repos and archive; Panels |
 | Supervision: the flag, case files, the due check, the bundle, the supervisor route, transcripts, nudges, questions, ends, escalations, the clock, rounds, parking | `server/supervision.mjs`, `server/supervision-acts.mjs`, `server/escalations.mjs`, `server/supervision-clock.mjs`, `server/supervision-pages.mjs`, `server/transcript.mjs`, `bin/fl-supervise` | Supervision (+ `docs/supervision.md`, `docs/escalations.md`) |
 | Shipped agent skills | `skills/`, `server/skills.mjs` | Skills |
 | Sandbox | `server/sandbox/`, `sandbox/` | `SANDBOX.md` |

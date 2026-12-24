@@ -10,7 +10,8 @@ import { detectInstalled } from './harnesses/index.mjs'
 import { subscriptionUsage } from './usage.mjs'
 import { providerBalances } from './balances.mjs'
 import { sseHandler } from './events.mjs'
-import { archivable, followUpActive, resumable, inOpenReview } from './run-state.mjs'
+import { resumable } from './run-state.mjs'
+import { archiveRecord, unarchiveRecord } from './archive.mjs'
 import { launchRun, resumeRun } from './runner.mjs'
 import { startRun, startDeferredRun, startScheduledNow } from './scheduler.mjs'
 import { runDefFromForm, runStartFromForm, saveAgent, rememberRunChoice, lastRunChoiceFor } from './run-def.mjs'
@@ -116,38 +117,6 @@ function pickQuickFields(b) {
 function answer(req, res, code, obj, backTo) {
   if (backTo && wantsHtml(req)) return redirect(res, backTo)
   return json(res, code, obj)
-}
-
-/**
- * Move ONE run into the archive — the record (report, log, incidents) stays
- * intact and reachable, it only leaves the overview. ONLY finished runs: a
- * running one is still being watched, and a deferred/scheduled one would simply
- * start later anyway — the archive must not hide a run that still has work to do.
- * `archivable()` (run-state.mjs) is that rule, and it also covers the finished
- * run that is working AGAIN because a follow-up commission is open: archiving
- * closes the session, and there somebody is in it.
- *
- * One function because two routes archive: the single button in a row and the
- * overview's multi-select. Two copies of this rule is how one of them would
- * eventually archive a running run.
- *
- * It only writes the RECORD and returns the session that should go with it —
- * closing that session is the caller's step, so a bulk archive can end forty
- * sessions in one call instead of one at a time.
- */
-function archiveRecord(run) {
-  if (!archivable(run)) {
-    // Two refusals, because they are two different facts about the run: one is
-    // not finished at all, the other is finished and back at work. A message
-    // saying "only finished runs" about a run whose record says `done` would
-    // send the reader looking for the wrong thing.
-    const key = followUpActive(run) ? 'api.archive_followup_open'
-      : inOpenReview(run) ? 'api.archive_review_open' : 'api.archive_only_finished'
-    return { error: t(key), session: null }
-  }
-  db.prepare(`UPDATE runs SET archived_at=COALESCE(archived_at, datetime('now')) WHERE id=?`).run(run.id)
-  announceRun(run.id, 'archived')
-  return { error: null, session: run.tmux_session || null }
 }
 
 /**
@@ -705,8 +674,7 @@ async function api(req, res, url) {
   if (req.method === 'POST' && (m = path.match(/^\/api\/runs\/([0-9a-f-]{36})\/unarchive$/))) {
     const run = getRun(m[1])
     if (!run) return answer(req, res, 404, { ok: false, error: t('api.unknown_run') }, `/runs/${m[1]}`)
-    db.prepare(`UPDATE runs SET archived_at=NULL WHERE id=?`).run(run.id)
-    announceRun(run.id, 'unarchived')
+    unarchiveRecord(run)
     const b = await form(req)
     return answer(req, res, 200, { ok: true, archived: false }, b.back || `/runs/${run.id}`)
   }

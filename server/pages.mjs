@@ -26,7 +26,7 @@ import { runEditAllowed } from './run-edit.mjs'
 import { syncChat, CHAT_FILE } from './opencode-chat.mjs'
 import { readLogTail } from './run-log.mjs'
 import { followUpActive, displayStatus, displayStatusSql, WORK_STATUSES,
-  archivable, resumable, agentWaiting, runtimeClock, sessionPending } from './run-state.mjs'
+  archivable, autoArchiveDays, resumable, agentWaiting, runtimeClock, sessionPending } from './run-state.mjs'
 import { harnessLabel } from './harnesses/index.mjs'
 import { startSupervisorRound } from './supervision-clock.mjs'
 import { caseSection, supervisionSwitch, supervisorNotice, escalationsPageBody, escalationNav,
@@ -485,7 +485,8 @@ function workBlock(repoId) {
  * both on runs the operator had archived, so both repos said "1 needs you" and
  * both clicks landed on "no runs yet". A number that promises rows nobody can
  * see is the same lie the run multi-select has a rule about; archiving is the
- * operator saying "put this away", and the record stays readable in the archive
+ * operator saying "put this away" (by hand, or by the days he set), and the
+ * record stays readable in the archive
  * and on the run's own page.
  *
  * Global incidents (run_id IS NULL — the provider pulse, a lost tmux server) do
@@ -2852,6 +2853,8 @@ export async function pageSettings(req, res, url) {
       <span class="dim">${e(t('settings.abo_price_hint'))}</span></label>
     <label>${e(t('settings.session_keep'))} <input name="session_keep_hours" type="number" min="0" step="0.5" value="${e(String(sessionKeepHours(s)))}">
       <span class="dim">${e(t('settings.session_keep_hint'))}</span></label>
+    <label>${e(t('settings.auto_archive'))} <input name="auto_archive_days" type="number" min="0" step="1" value="${e(String(autoArchiveDays(s)))}">
+      <span class="dim">${e(t('settings.auto_archive_hint'))}</span></label>
     <label>${e(t('settings.archive_session'))} <select name="archive_session_on"><option value="1" ${(s.archive_session_on ?? '1') === '1' ? 'selected' : ''}>${e(t('layout.on'))}</option><option value="0" ${(s.archive_session_on ?? '1') !== '1' ? 'selected' : ''}>${e(t('layout.off'))}</option></select>
       <span class="dim">${e(t('settings.archive_session_hint'))}</span></label>
     <label>${e(t('settings.archive_session_keep'))} <input name="archive_session_keep_hours" type="number" min="0" step="0.5" value="${e(String(archiveSessionKeepHours(s)))}">
@@ -4091,7 +4094,7 @@ export async function repoSave(req, res, url, formBody) {
  * (sessionKeepMs), and an empty write would silently reset it.
  */
 const STATIC_KEYS = ['pipeline_on', 'schedule_catchup_hours',
-  'abo_price', 'session_keep_hours', 'archive_session_on', 'archive_session_keep_hours', 'flow_runs_keep_days', 'prompt_suffix',
+  'abo_price', 'session_keep_hours', 'auto_archive_days', 'archive_session_on', 'archive_session_keep_hours', 'flow_runs_keep_days', 'prompt_suffix',
   'public_host',
   'llm_check_on', 'llm_check_model', 'llm_check_or_provider', 'llm_check_source', 'llm_check_fallback', 'llm_check_fallback_model',
   'llm_title_on', 'llm_title_model', 'llm_title_or_provider', 'llm_title_source', 'llm_title_fallback', 'llm_title_fallback_model',

@@ -460,6 +460,8 @@
   "settings.cursor_included": "Cursor 订阅（USD/月）",
   "settings.session_keep": "保留 tmux 会话（小时）",
   "settings.session_keep_hint": "0 = 立即关闭。从运行结束或其进程退出中较早发生的那一刻开始计算。会话列表与手动结束请见「会话」页面。",
+  "settings.auto_archive": "自动归档已结束的运行（天）",
+  "settings.auto_archive_hint": "已完成、失败和中止的运行会自动从概览移入归档；不会删除任何内容。从运行的最后一次事件开始计算。仍在等待您处理的运行（合并受阻、评审、后续任务或问题未结束）以及 tmux 会话仍打开的运行会保留。0 = 从不。",
   "settings.archive_session": "关闭已归档运行的 tmux 会话",
   "settings.archive_session_hint": "归档已结束的运行时会关闭其遗留的 tmux 会话。关闭：归档会话像其他会话一样遵循普通保留规则。",
   "settings.archive_session_keep": "归档会话保留（小时）",

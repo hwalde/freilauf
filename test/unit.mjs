@@ -7641,6 +7641,93 @@ print(json.dumps([m.body_from_row(dict(row, supervisor=1)), m.body_from_row(dict
     equal(se.shouldCloseArchived({ archived_at: 'kaputt' }, 0, jetzt), false, 'an unparsable timestamp closes nothing')
   })
 
+  await check('auto-archive: what may go without being asked, and what stays', async () => {
+    const rs = await import('../server/run-state.mjs')
+    equal(rs.autoArchiveDays({}), 7, 'default: a week')
+    equal(rs.autoArchiveDays({ auto_archive_days: '' }), 7, 'empty falls back to the default')
+    equal(rs.autoArchiveDays({ auto_archive_days: 'x' }), 7, 'so does nonsense')
+    equal(rs.autoArchiveDays({ auto_archive_days: '0' }), 0, '0 is a value: never')
+    const now = 1_000_000_000_000, day = 86_400_000, old = now - 7 * day
+    const due = (x = {}, days = 7, last = old) => rs.autoArchiveDue({ status: 'done', merge_status: 'merged', ...x }, days, last, now)
+    for (const status of ['done', 'failed', 'aborted']) isTrue(due({ status, merge_status: null }), `${status} goes`)
+    for (const merge_status of ['nothing', 'kept_on_branch', 'skipped_by_operator', 'review_rejected']) isTrue(due({ merge_status }), `${merge_status} is settled`)
+    isFalse(due({}, 7, old + 1000), 'not a second early')
+    isFalse(due({}, 0), '0 = never')
+    isFalse(due({}, 7, NaN), 'no readable time, no decision')
+    const stays = [{ status: 'running' }, { status: 'waiting_help' }, { status: 'scheduled' }, { status: 'deferred' },
+      { merge_status: 'blocked_conflict' }, { merge_status: 'blocked_error' }, { merge_status: 'resolving' }, { merge_status: 'merging' },
+      { merge_status: 'some_future_state' }, { merge_status: 'in_review', review_platform: 'github' }, { merge_status: 'in_review' },
+      { followup_open: 1 }, { followup_since: '2001-01-01 00:00:00' }, { finish_state: 'check_failed' }, { resume_pending: 1 },
+      { tmux_session: 'fl-x' }, { archived_at: '2001-01-01 00:00:00' }]
+    for (const x of stays) isFalse(due(x), `${JSON.stringify(x)} stays`)
+    isTrue(due({ tmux_session: 'fl-x', tmux_closed_at: '2001-01-01 00:00:00' }), 'a closed session holds nothing back')
+  })
+
+  await check('auto-archive: the pass counts from the last thing that happened, and an unarchived run stays', async () => {
+    const { default: db, setSetting, getRun } = await import('../server/db.mjs')
+    const { autoArchive, unarchiveRecord } = await import('../server/archive.mjs')
+    db.prepare(`INSERT INTO repos(name, path) VALUES('autoarch', '/tmp/autoarch')`).run()
+    const repoId = db.prepare(`SELECT id FROM repos WHERE name='autoarch'`).get().id
+    const mk = (n, { status = 'done', merge = 'merged', ended = '-8 days', active = null } = {}) => {
+      const id = `autoarc${n}-aaaa-bbbb-cccc-000000000000`
+      db.prepare(`INSERT INTO runs(id, repo_id, status, harness, prompt, branch_mode, expected_minutes, merge_status, started_at, ended_at, last_activity_at)
+        VALUES(?, ?, ?, 'claude', 'p', 'keiner', 45, ?, datetime('now','-9 days'), datetime('now', ?), datetime('now', ?))`)
+        .run(id, repoId, status, merge, ended, active ?? ended)
+      return id
+    }
+    const [old, failed] = [mk(1), mk(2, { status: 'failed', merge: null })]
+    const keep = [mk(3, { ended: '-6 days' }), mk(4, { merge: 'blocked_conflict' }), mk(5, { active: '-1 days' }), mk(6)]
+    db.prepare(`INSERT INTO events(run_id, kind) VALUES(?, 'followup_done')`).run(keep[3])
+    // Tidying up is not something that happened to the run.
+    db.prepare(`INSERT INTO events(run_id, kind) VALUES(?, 'tmux_closed')`).run(old)
+    // An old blocked merge decided today: settled, but not old.
+    const skipped = mk(7, { merge: 'skipped_by_operator' })
+    db.prepare(`INSERT INTO events(run_id, kind) VALUES(?, 'merge_manual')`).run(skipped)
+    // What waits outside the run's own row.
+    const [asked, answered, parked, escalated, blockedInc, loginInc, justAnswered, justUnparked] =
+      [8, 9, 'a', 'b', 'c', 'd', 'g', 'h'].map(n => mk(n, { status: 'failed', merge: null }))
+    const entry = (id, kind, at = '-8 days') => db.prepare(`INSERT INTO case_entries(run_id, kind, author, ts) VALUES(?, ?, 'x', datetime('now', ?))`).run(id, kind, at)
+    entry(asked, 'question'); entry(answered, 'question'); entry(answered, 'answer')
+    // Decided today: the supervisor's next round still has to read it.
+    entry(justAnswered, 'question'); entry(justAnswered, 'answer', '-1 minutes'); entry(justUnparked, 'reopened', '-1 minutes')
+    db.prepare(`INSERT INTO case_state(run_id, parked_at) VALUES(?, datetime('now','-8 days'))`).run(parked)
+    db.prepare(`INSERT INTO escalations(run_id, class, summary) VALUES(?, 'x', 'x')`).run(escalated)
+    db.prepare(`INSERT INTO incidents(run_id, typ, quelle) VALUES(?, 'merge_blocked', 'x')`).run(blockedInc)
+    db.prepare(`INSERT INTO incidents(run_id, typ, quelle) VALUES(?, 'auth_error', 'x')`).run(loginInc)
+    keep.push(justAnswered, justUnparked, skipped, asked, parked, escalated, blockedInc)
+    db.prepare(`INSERT INTO repos(name, path, merge_mode) VALUES('autoarch-hub', '/tmp/autoarch-hub', 'hub')`).run()
+    const hubRepo = db.prepare(`SELECT id FROM repos WHERE name='autoarch-hub'`).get().id
+    const [unmerged, off] = [mk('e', { merge: null }), mk('f', { merge: null })]
+    db.prepare('UPDATE runs SET repo_id=? WHERE id=?').run(hubRepo, unmerged)
+    keep.push(unmerged)
+    const archived = id => !!getRun(id).archived_at
+    try {
+      setSetting('auto_archive_days', '0')
+      equal(autoArchive(), 0, 'switched off: nothing')
+      isFalse(archived(old), 'and nothing moved')
+      setSetting('auto_archive_days', '7')
+      autoArchive()
+      isTrue(archived(old) && archived(failed), 'old finished and failed runs go')
+      isTrue(archived(answered), 'a question answered long ago holds nothing back')
+      isTrue(archived(loginInc), 'nor does an old login error')
+      isTrue(archived(off), 'no merge state is settled where the hub does not merge')
+      for (const id of keep) isFalse(archived(id), `${id.slice(0, 8)} stays`)
+      equal(db.prepare(`SELECT count(*) c FROM events WHERE run_id=? AND kind='auto_archived'`).get(old).c, 1, 'its history says who did it')
+      unarchiveRecord(getRun(old))
+      autoArchive()
+      isFalse(archived(old), 'taken back out: the next pass leaves it')
+      db.prepare(`UPDATE events SET ts=datetime('now','-8 days') WHERE run_id=? AND kind='unarchived'`).run(old)
+      autoArchive()
+      isTrue(archived(old), 'a week later it goes again')
+    } finally {
+      for (const r of [repoId, hubRepo]) {
+        db.prepare('DELETE FROM runs WHERE repo_id=?').run(r)
+        db.prepare('DELETE FROM repos WHERE id=?').run(r)
+      }
+      db.prepare(`DELETE FROM settings WHERE key='auto_archive_days'`).run()
+    }
+  })
+
   await check('only a finished session is closed automatically', () => {
     const jetzt = 1_000_000_000
     const lebt = { dead: false, deadMs: null }

@@ -460,6 +460,8 @@
   "settings.cursor_included": "Cursor subscription (USD/month)",
   "settings.session_keep": "Keep the tmux session (hours)",
   "settings.session_keep_hint": "0 = close it right away. Counts from whichever comes first: the run's end or the exit of its process. Sessions are listed and ended by hand under Sessions.",
+  "settings.auto_archive": "Archive finished runs after (days)",
+  "settings.auto_archive_hint": "Finished, failed and aborted runs leave the overview for the archive by themselves; nothing is deleted. Counts from the last thing that happened to the run. Stays: whatever still waits for you (a blocked merge, an open review, follow-up or question) and a run whose tmux session is still open. 0 = never.",
   "settings.archive_session": "Close tmux sessions of archived runs",
   "settings.archive_session_hint": "Archiving a finished run closes the tmux session it left standing. Off: an archived session follows the ordinary retention like any other.",
   "settings.archive_session_keep": "Archived session stays (hours)",

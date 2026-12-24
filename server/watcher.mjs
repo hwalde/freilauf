@@ -27,6 +27,7 @@ import { ensureLogPipe, reconcileClosedSession, tmuxSnapshot, tmuxServerStartMs,
   sandboxRuntime, sandboxHubId, containerName, stopRunContainer, finishedAtMs, paneTarget } from './sessions.mjs'
 import { integrateTick, pushOperatorBase, integratorTimerOff, foreignChanges, ownWorktreePaths } from './integrate.mjs'
 import { maybeAutoCleanup } from './cleanup.mjs'
+import { autoArchive } from './archive.mjs'
 import { retryMissingTitles } from './title.mjs'
 // One list, two readers: this pass never ASKS a run whose work the hub itself
 // put on origin, and pages.mjs stops COLOURING one that was asked before the
@@ -248,6 +249,9 @@ async function runTick() {
     try { await pushOperatorBase() } catch (e) { console.error('[integrate]', e.message) }
   }
   await closeOldSessions()
+  // Finished runs nobody put away themselves. After the retention pass, because a
+  // run whose session still stands is not archived.
+  try { autoArchive() } catch (e) { console.error('[archive]', e.message) }
   await closeArchivedSessions()
   // The sandbox's own two passes, AFTER the session passes: a container's fate
   // follows its session's, so reconciling in the other order would look at

@@ -236,6 +236,37 @@ export function inOpenReview(run) {
 }
 
 /**
+ * The merge states in which nothing is left to decide. A list of what is SETTLED,
+ * not of what is open: a state added later then keeps a run standing until
+ * somebody says it may go, instead of hiding work that waits for the operator.
+ * '' (no merge state) is settled only where the hub does not merge; archive.mjs
+ * asks the repository.
+ */
+const SETTLED_MERGE = ['', 'merged', 'nothing', 'kept_on_branch', 'skipped_by_operator', 'review_rejected']
+
+/** Days after which a finished run archives itself. 0 = never; the default is 7. */
+export function autoArchiveDays(settings = {}) {
+  const raw = settings.auto_archive_days
+  if (raw == null || String(raw).trim() === '') return 7
+  const n = Number(raw)
+  return Number.isFinite(n) && n >= 0 ? n : 7
+}
+
+/**
+ * May the hub archive this run by itself? Stricter than `archivable()`, because
+ * nobody is looking: a blocked or unfinished merge, a run in the finish gate or
+ * about to be resumed, and a session that still stands all keep it in the
+ * overview. `lastMs` is the last thing that happened to it (archive.mjs).
+ */
+export function autoArchiveDue(run, days, lastMs, nowMs = Date.now()) {
+  if (!days || !archivable(run) || run.archived_at) return false
+  if (!SETTLED_MERGE.includes(String(run.merge_status ?? ''))) return false
+  if (run.finish_state || run.resume_pending) return false
+  if (run.tmux_session && !run.tmux_closed_at) return false
+  return Number.isFinite(lastMs) && nowMs - lastMs >= days * 86_400_000
+}
+
+/**
  * May the operator pick this ended run back up where it stopped?
  *
  * The hub resumes by itself everything it can prove was not the agent's doing —

@@ -2295,7 +2295,7 @@ try {
     })
     await check('the archive-session rule is configurable on the settings page', async () => {
       const html = await (await fetchPath('/settings')).text()
-      for (const feld of ['name="archive_session_on"', 'name="archive_session_keep_hours"']) {
+      for (const feld of ['name="auto_archive_days"', 'name="archive_session_on"', 'name="archive_session_keep_hours"']) {
         contains(html, feld, `field ${feld}`)
       }
     })
@@ -4169,6 +4169,19 @@ try {
     } finally {
       db.prepare(`DELETE FROM settings WHERE key='archive_session_keep_hours'`).run()
     }
+  })
+  await check('the watcher archives a long finished run by itself, and a restored one stays', async () => {
+    const id = randomUUID()
+    db.prepare(`INSERT INTO runs(id, repo_id, status, harness, prompt, branch_mode, expected_minutes, started_at, ended_at)
+                VALUES(?, ?, 'failed', 'claude', 'E2E-Auto-Archiv', 'keiner', 45, datetime('now','-9 days'), datetime('now','-8 days'))`).run(id, repoId)
+    try {
+      await watcherTick()
+      isTrue(!!lauf(id).archived_at, 'archived by the pass')
+      isTrue(ereignisse(id).includes('auto_archived'), 'and the run says so')
+      equal((await postForm(`/api/runs/${id}/unarchive`, {})).status, 200, 'restored')
+      await watcherTick()
+      equal(lauf(id).archived_at, null, 'the next pass leaves it in the overview')
+    } finally { db.prepare('DELETE FROM runs WHERE id=?').run(id) }
   })
   await check('the archive is paginated', async () => {
     // 55 archived runs → 2 pages of 50. Inserted directly: only the archive page

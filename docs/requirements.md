@@ -372,8 +372,8 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
   else `VPN_BIND:VPN_PORT`); a write or upgrade carrying an Origin must match
   that Host. A request without an Origin is not a browser and always passes.
 - `events.mjs` imports nothing; the channel hangs on `addEvent()` in
-  `db.mjs`, and every status write adds an event; title generation, archive
-  and unarchive call `announceRun()` explicitly. An event carries a signal,
+  `db.mjs`, and every status write adds an event; title generation
+  and archiving call `announceRun()` explicitly. An event carries a signal,
   never markup; the browser fetches a fragment rendered by the page's own
   function.
 - Client rules: a row being renamed is skipped; a run the page does not show
@@ -788,7 +788,7 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
 
 - Only terminal statuses are archivable, and not one with an open follow-up
   commission (`archivable()`, one rule for row, bulk box, page and route);
-  both routes archive through `archiveRecord()`, a refusal per run never holds
+  every path archives through `archiveRecord()` (`server/archive.mjs`), a refusal per run never holds
   up the rest; archiving closes the session by the `archive_session_*`
   settings on two paths; the watcher, the flows and the incidents keep their
   view of a run whether it is archived or not — only displays that promise
@@ -796,6 +796,19 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
   the retention and title-retry passes, the supervisor's refusal and due
   check (an archived run is not a case) and the parked list of Settings →
   Supervision read `archived_at`.
+- The watcher archives a finished run by itself `auto_archive_days` (default 7,
+  `0` = never) after the last thing that happened to it: its end, its last
+  activity, its newest event (a merge or review decision, a follow-up, being
+  taken out of the archive) or its newest case file entry (an answer, an
+  unparking, a resolved escalation), the hub's own tidying aside (`autoArchive()`, event
+  `auto_archived`). It is stricter than the button
+  (`autoArchiveDue()`): only a settled merge state, not in the finish gate, not
+  about to be resumed, and no standing session, so it never cuts the session
+  retention short; nor (`stillWaited()`) with an unanswered supervisor question, a
+  parked case, an unresolved escalation, an open `merge_blocked` incident or, in a
+  repository the hub merges, `done` without a merge state. Any other open incident
+  does not hold it: old failures nearly always carry one, and the sidebar goes on
+  counting it as open in the archive. It deletes nothing and closes nothing.
 - `repos.active=0` removes the repo from every dropdown and starts nothing
   (manual path included) while history stays reachable through an explicit
   `?repo=`.

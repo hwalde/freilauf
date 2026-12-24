@@ -18,6 +18,19 @@ a day on which nothing was released.
 
 ## 2026-12-24
 
+### Added
+
+- **Old runs archive themselves.** A finished, failed or aborted run leaves the
+  overview for the archive 7 days after the last thing that happened to it. Runs
+  that still wait for you stay: a blocked merge, an open review, an open follow-up,
+  a supervisor's question or parked case, an unresolved escalation. An old
+  failure goes even if its login or balance incident is still open; the sidebar keeps
+  counting that one. Nothing is
+  deleted, and a run you take back out stays for another 7 days. Under
+  Settings, "Archive finished runs after (days)"; 0 switches it off. On the first
+  pass after the update this moves everything older at once,
+  including runs you had taken out of the archive before it.
+
 ### Changed
 
 - **The sidebar shows Cursor's usage as it is.** "Auto" is now the Auto pool's own
