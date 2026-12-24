@@ -17,8 +17,9 @@ import { deliverPendingGoals } from './goal.mjs'
 import { claudeQuota, sevenForRun, quotaFullWindow, quotaKnown } from './quota.mjs'
 import { refreshClaudeLimits } from './claude-usage.mjs'
 import { scanNewBytes, transcriptErrors, rateLogHit, terminalText, incidentGoneReason,
-  sandboxDenialSummary, sandboxBlockedSeverity, agentCopedAfter, typeFromText, isSessionStopped } from './detect.mjs'
-import { reportIncident, escalateIncident, dismissIncident, notifyDueIncidents, openIncidentsOf, resolveIncident, detectorLog, msFrom } from './incidents.mjs'
+  sandboxDenialSummary, sandboxBlockedSeverity, agentCopedAfter, typeFromText, isSessionStopped,
+  hasScreens, scanScreen, screenIsNews } from './detect.mjs'
+import { reportIncident, escalateIncident, dismissIncident, notifyDueIncidents, openIncidentsOf, allIncidentsOf, resolveIncident, detectorLog, msFrom } from './incidents.mjs'
 import { checkHit, checkLlmActive } from './pruefer.mjs'
 import { HARNESS_PLUGINS, getHarness } from './harnesses/index.mjs'
 import { PROVIDER_PLUGINS } from './providers/index.mjs'
@@ -482,6 +483,7 @@ async function watchRun(run) {
     await scanTranscript(run)
     await ensureLogPipe(run)
     await scanLog(run)
+    if (run.tmux_session && st.pane_dead !== '1') await watchScreen(run, lastAct)
     // cursor's second end channel, independent of any hook (see below).
     if (await cursorTurnEndDetected(run)) return
     // red: a Claude window that concerns THIS run is at 100 %. Only a claude
@@ -765,6 +767,23 @@ async function scanLog(run) {
       beleg: (urteil?.zitat || t.zeile).slice(0, 300),
     })
   }
+}
+
+/**
+ * The dialog a CLI stands at (`screens` in its plugin). Red at once: the CLI has
+ * stopped and waits for a person, which is what the assessment of a log hit has to
+ * infer from repetition and silence. The notification's grace period still applies.
+ */
+async function watchScreen(run, lastActivityMs) {
+  if (!hasScreens(run.harness)) return
+  const pane = await sh('tmux', ['capture-pane', '-p', '-t', paneTarget(run.tmux_session)])
+  if (!pane.ok) return
+  const hit = scanScreen(run.harness, pane.stdout)
+  if (!hit) return
+  const last = allIncidentsOf(run.id).filter(v => v.typ === hit.typ).at(-1)
+  if (!screenIsNews(last, lastActivityMs)) return
+  detectorLog(run.id, { art: 'screen', treffer: [hit] })
+  await reportIncident(run.id, { typ: hit.typ, quelle: 'screen', schwere: 'rot', beleg: hit.zeile, standing: true })
 }
 
 /**

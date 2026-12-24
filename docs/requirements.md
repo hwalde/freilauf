@@ -699,6 +699,16 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
   a pass.
 - `tick()` has a re-entrancy guard and `claimOffset()` names the log offset it
   replaces, so two readers cannot report one line twice.
+- A full-screen TUI prints no lines, so the recording's scan is blind to it: a CLI
+  whose blocking dialogs reach no hook, transcript or store declares them as
+  `screens`, and the watcher reads the rendered pane. A dialog counts only as a
+  whole and at the bottom edge, where a working agent has its input box; its text
+  alone never opens an incident. It is red at once, one occurrence per standing
+  (`screenIsNews()`), and one resolved by hand stays resolved until the agent has
+  worked again.
+- cursor's usage limit is `billing_error`: it lasts until the billing cycle ends and
+  only a person can lift it earlier. Nothing retries it, and no gate holds cursor
+  runs back.
 - A hub-ended session is not a provider fault (`isSessionStopped()`); a hook
   report from a foreign claude session id is ignored
   (`foreignClaudeSession()`); a working agent is never escalated

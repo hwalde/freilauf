@@ -246,7 +246,7 @@ The incident columns are German on the wire: `typ`, `quelle` (source),
 | `typ` | what it is | needs a human? |
 |---|---|---|
 | `auth_error` | token / login | **yes** — every following run hits the same wall |
-| `billing_error` | credits, payment, account on hold | **yes** |
+| `billing_error` | credits, payment, account on hold, cursor's monthly usage limit | **yes** |
 | `model_error` | model id unknown or unavailable | **yes** |
 | `rate_limit` | 429, usage limit | no — the hub defers and retries |
 | `provider_error` | 5xx, overloaded, connection | no |
