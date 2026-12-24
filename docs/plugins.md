@@ -328,6 +328,7 @@ and does without.
 | `pulseId(run)` | fn → string\|null | which pulse target to check while this run is active; `null` = explicitly *not monitored*, which is not the same as healthy |
 | `pulseTargets` | object | extra pulse targets `{id: {url, okStatus[]}}` beyond the provider plugins (claude contributes `anthropic`) |
 | `logPatterns` | `[{typ, re}]` | narrow regexes for the pipe-pane log scan; `typ` ∈ `INCIDENT_TYPES` from `detect.mjs` |
+| `screens` | `[{typ, lines: [RegExp, …], frame?: RegExp, without?: RegExp}]` (optional) | the dialogs this CLI stops at and reports nowhere else. For a CLI that paints the whole screen: its recording has no line breaks, so `logPatterns` never match. The watcher matches them against the rendered pane: every entry of `lines` in order, each on a row of its own, the last one with at most eight rows below it; `frame` must match on every row from the first to the last, `without` on none below the last (name the CLI's input box there). A hit is a red incident at once, so describe the whole dialog, header to footer, never one sentence of it |
 | `turnEndsRun` | boolean (optional) | `true` = the end of a turn ends the RUN (`_turn_end` → `finishByTurnEnd()` in `reports.mjs`). Set it when the CLI keeps running after the work is done, so neither `_pane_died` nor `_exit` will ever come — cursor's TUI does exactly that |
 | `subagentHook(body)` | fn → boolean (optional) | `true` = this hook report came from one of the agent's subagents and is dropped. Only for a CLI that fires the main conversation's event for a subagent too; `body` is the report, with `session_id` and `transcript_path` where the hook's JSON had them. cursor recognises the transcript's directory |
 | `hookFiles({ccReport})` | fn (optional) | files the hub writes into the workspace before the start: `[{path, content}]`, `path` relative to the worktree. `ccReport` is the absolute path of `fl-report` — hook commands must not depend on `PATH`. An existing file is never overwritten, and `harnessOwnedPaths()` keeps these paths out of the worktree cleanup's dirty check |
@@ -1817,7 +1818,8 @@ Three page-level rules worth knowing:
    `setup/02-install-scripts.sh`). Otherwise the pipe-pane log scan is the only
    source, and `logPatterns` should stay narrow — a menu line reading "Upgrade
    to Max for higher rate limits" once sat in the database as a rate limit on a
-   production run.
+   production run. If the CLI draws a full-screen TUI, that scan sees nothing:
+   declare the dialogs it stops at as `screens`.
 6. Ask how a run of this harness **ends**. If the process exits when the work is
    done, `_pane_died` / `_exit` already cover it. If the CLI stays up instead
    (cursor), the harness needs `turnEndsRun` plus a channel that reports the turn

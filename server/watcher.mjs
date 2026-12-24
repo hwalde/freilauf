@@ -17,8 +17,9 @@ import { deliverPendingGoals } from './goal.mjs'
 import { claudeQuota, sevenForRun, quotaFullWindow, quotaKnown } from './quota.mjs'
 import { refreshClaudeLimits } from './claude-usage.mjs'
 import { scanNewBytes, transcriptErrors, rateLogHit, terminalText, incidentGoneReason,
-  sandboxDenialSummary, sandboxBlockedSeverity, agentCopedAfter, typeFromText, isSessionStopped } from './detect.mjs'
-import { reportIncident, escalateIncident, dismissIncident, notifyDueIncidents, openIncidentsOf, resolveIncident, detectorLog, msFrom } from './incidents.mjs'
+  sandboxDenialSummary, sandboxBlockedSeverity, agentCopedAfter, typeFromText, isSessionStopped,
+  hasScreens, scanScreen, screenIsNews } from './detect.mjs'
+import { reportIncident, escalateIncident, dismissIncident, notifyDueIncidents, openIncidentsOf, allIncidentsOf, resolveIncident, detectorLog, msFrom } from './incidents.mjs'
 import { checkHit, checkLlmActive } from './pruefer.mjs'
 import { HARNESS_PLUGINS, getHarness } from './harnesses/index.mjs'
 import { PROVIDER_PLUGINS } from './providers/index.mjs'
@@ -32,7 +33,7 @@ import { retryMissingTitles } from './title.mjs'
 // One list, two readers: this pass never ASKS a run whose work the hub itself
 // put on origin, and pages.mjs stops COLOURING one that was asked before the
 // fence existed. Two literals here is how the two came to disagree.
-import { WORK_ON_ORIGIN, agentWaiting, displayStatus, overrunClockFrom } from './run-state.mjs'
+import { WORK_ON_ORIGIN, agentWaiting, displayStatus, overrunClockFrom, finishedButOwesWork } from './run-state.mjs'
 // The two seams of SANDBOX.md. Both answer for an
 // unsandboxed run exactly what this file did before they existed, which is why
 // every call site below could be rewired mechanically.
@@ -210,6 +211,7 @@ async function runTick() {
   // held to its expected duration from the moment of the commission, like any
   // first attempt (see below).
   try { await watchFollowUps() } catch (e) { console.error('[watcher]', e.message) }
+  try { await watchFinishedScreens() } catch (e) { console.error('[watcher] screens:', e.message) }
   // The sandbox's denials become the one record a human sees — before the
   // assessment below, so a promotion made this pass is judged in this pass.
   // A complete no-op for every run that is not sandboxed.
@@ -482,6 +484,7 @@ async function watchRun(run) {
     await scanTranscript(run)
     await ensureLogPipe(run)
     await scanLog(run)
+    if (run.tmux_session && st.pane_dead !== '1') await watchScreen(run, lastAct)
     // cursor's second end channel, independent of any hook (see below).
     if (await cursorTurnEndDetected(run)) return
     // red: a Claude window that concerns THIS run is at 100 %. Only a claude
@@ -768,6 +771,42 @@ async function scanLog(run) {
 }
 
 /**
+ * The dialog a CLI stands at (`screens` in its plugin). Red at once: the CLI has
+ * stopped and waits for a person, which is what the assessment of a log hit has to
+ * infer from repetition and silence. The notification's grace period still applies.
+ */
+const seenWithoutDialog = new Set()
+async function watchScreen(run, lastActivityMs) {
+  if (!hasScreens(run.harness)) return
+  const pane = await sh('tmux', ['capture-pane', '-p', '-t', paneTarget(run.tmux_session)])
+  if (!pane.ok) return
+  const hit = scanScreen(run.harness, pane.stdout)
+  if (!hit) { seenWithoutDialog.add(run.id); return }
+  const wasGone = seenWithoutDialog.delete(run.id)
+  const last = allIncidentsOf(run.id).filter(v => v.typ === hit.typ).at(-1)
+  if (!screenIsNews(last, lastActivityMs, wasGone)) return
+  detectorLog(run.id, { art: 'screen', treffer: [hit] })
+  await reportIncident(run.id, { typ: hit.typ, quelle: 'screen', schwere: 'rot', beleg: hit.zeile, standing: true })
+}
+
+/**
+ * The same for a run that counts as finished while its agent is still expected to
+ * work: watchRun() does not see it, and nothing else would say that it stands.
+ */
+async function watchFinishedScreens() {
+  const rows = db.prepare(`SELECT r.*, p.merge_mode AS repo_merge_mode FROM runs r LEFT JOIN repos p ON p.id = r.repo_id
+    WHERE r.status IN ('done','failed','aborted') AND r.tmux_session IS NOT NULL AND r.tmux_closed_at IS NULL`).all()
+  for (const run of rows) {
+    if (!hasScreens(run.harness) || !finishedButOwesWork(run, run.repo_merge_mode)) continue
+    const pane = await sh('tmux', ['display', '-p', '-t', paneTarget(run.tmux_session), '#{pane_dead}'])
+    if (!pane.ok || pane.stdout.trim() !== '0') continue
+    const { lastActivity } = await measureActivity(run)
+    if (lastActivity) db.prepare('UPDATE runs SET last_activity_at=? WHERE id=?').run(lastActivity, run.id)
+    await watchScreen(run, parseDbUtc(lastActivity ?? run.last_activity_at ?? run.started_at))
+  }
+}
+
+/**
  * opencode's own record of its errors: the shared log for opencode 1
  * (opencode-log.mjs), the session store for opencode 2. Only each active run's
  * sessions, and only new ones. A hit starts yellow like one from the terminal
@@ -880,8 +919,9 @@ async function cursorTurnEndDetected(run) {
  * (the integrator's ladder, not time's).
  */
 async function assessIncidents() {
-  const rows = db.prepare(`SELECT i.*, r.last_activity_at, r.status AS run_status FROM incidents i
-    LEFT JOIN runs r ON r.id = i.run_id
+  const rows = db.prepare(`SELECT i.*, r.last_activity_at, r.status AS run_status, r.followup_since, r.followup_open,
+      r.finish_state, r.merge_status, r.tmux_closed_at, p.merge_mode AS repo_merge_mode FROM incidents i
+    LEFT JOIN runs r ON r.id = i.run_id LEFT JOIN repos p ON p.id = r.repo_id
     WHERE i.geloest_am IS NULL`).all()
   const jetzt = Date.now()
 
@@ -901,8 +941,11 @@ async function assessIncidents() {
   // DOWN: the condition is gone — resolve without asking.
   for (const v of rows) {
     if (v.geloest_am !== null) continue   // just escalated above stays red, just resolved stays resolved
+    // A finished run whose agent still has work and stands at a dialog has not "come through".
+    const stillWorking = v.quelle === 'screen' && !v.tmux_closed_at
+      && finishedButOwesWork({ ...v, status: v.run_status }, v.repo_merge_mode)
     const grund = incidentGoneReason({
-      typ: v.typ, schwere: v.schwere, runStatus: v.run_status ?? null,
+      typ: v.typ, schwere: v.schwere, runStatus: stillWorking ? 'running' : v.run_status ?? null,
       lastActivityMs: v.last_activity_at ? msFrom(v.last_activity_at) : null,
       lastSeenMs: msFrom(v.zuletzt_gesehen), jetztMs: jetzt,
     })

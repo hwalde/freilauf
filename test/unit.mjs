@@ -2522,6 +2522,67 @@ try {
     equal(r2.neuerOffset, r1.neuerOffset + Buffer.byteLength(teil2), 'offset at the end')
   })
 
+  await check("cursor's dialogs are read off the screen, because the recording has no line to scan", async () => {
+    const { scanScreen, screenIsNews, hasScreens } = await import('../server/detect.mjs')
+    const { limitScreen, narrowLimitScreen, workingScreen, questionScreen, signInScreen, paint } = await import('./cursor-screens.mjs')
+    const raw = paint(limitScreen)
+    isFalse(raw.includes('\n'), 'the stream has no line break')
+    const log = scanNewBytes('cursor', raw, 0)
+    equal(`${log.treffer.length}/${log.neuerOffset}`, '0/0', 'which is why the log scan finds nothing in it')
+
+    const hit = scanScreen('cursor', limitScreen.join('\n'))
+    equal(hit?.typ, 'billing_error', 'the limit lasts until the billing cycle ends')
+    equal(hit.zeile, "You've hit your usage limit Switch to a different model or set a Spend Limit to continue with Gemini. "
+      + 'Your usage limits will reset when your monthly cycle ends on 1/14/2027.', 'the evidence is what the dialog says')
+    const bare = limitScreen.map(z => z.slice(z.indexOf('│') + 1))
+    equal(scanScreen('cursor', bare.join('\n'))?.typ, 'billing_error', 'without the sidebar')
+    contains(scanScreen('cursor', narrowLimitScreen.join('\n'))?.zeile ?? '', 'ends on 1/14/2027', 'wrapped in a narrow window')
+    equal(scanScreen('cursor', signInScreen.join('\n'))?.typ, 'auth_error', 'the sign-in screen')
+
+    equal(scanScreen('cursor', workingScreen.join('\n')), null, 'an agent that has the same text above its input box')
+    equal(scanScreen('cursor', workingScreen.map(z => z.slice(z.indexOf('│') + 1)).join('\n')), null, 'nor without the sidebar')
+    equal(scanScreen('cursor', questionScreen.join('\n')), null, "a quoted dialog above another one's footer")
+    equal(scanScreen('cursor', ''), null, 'an empty pane')
+    equal(scanScreen('claude', limitScreen.join('\n')), null, 'only for the harness that declares it')
+    isFalse(hasScreens('claude'), 'claude declares none')
+
+    // A dialog stands on every pass and is one occurrence.
+    const at = Date.parse('2026-12-24T20:05:00Z')
+    const open = { schwere: 'rot', zuletzt_gesehen: '2026-12-24 20:05:00', geloest_am: null }
+    isTrue(screenIsNews(undefined, null), 'the first sight')
+    isFalse(screenIsNews(open, at - 1000), 'still the same dialog')
+    isFalse(screenIsNews(open, null), 'unknown activity is no new occurrence')
+    isTrue(screenIsNews(open, at + 1000), 'the agent worked and stands at it again')
+    isTrue(screenIsNews({ ...open, schwere: 'gelb' }, null), 'it confirms what the log only suspected')
+    const closed = { ...open, geloest_am: '2026-12-24 20:30:00', geloest_von: 'web' }
+    isFalse(screenIsNews(closed, at), 'resolved by hand stays resolved')
+    isTrue(screenIsNews(closed, at + 3600_000), 'until the agent worked again')
+    isTrue(screenIsNews(closed, at, true), 'or the dialog was gone in between')
+    isTrue(screenIsNews({ ...closed, geloest_von: 'login_restored' }, at), 'a resumed run that stops at once')
+  })
+
+  await check("cursor's usage limit in plain text is billing, not a rate limit that passes", () => {
+    const line = `Session error: Rate limited: "You've hit your usage limit for Opus: Switch to a different model or set a Spend Limit to continue"`
+    equal(scanLines('cursor', [line])[0]?.typ, 'billing_error', 'log line')
+    equal(typeFromText(line), 'billing_error', 'free text')
+    equal(scanLines('cursor', ['Error: 429 Too Many Requests'])[0]?.typ, 'rate_limit', 'a short rate limit stays one')
+    equal(scanLines('cursor', ["You've hit your usage limit"])[0]?.typ, 'billing_error', 'the sentence by itself')
+    equal(scanLines('cursor', ["the docs say You've hit your usage limit when it is empty"]).length, 0, 'not in the middle of prose')
+  })
+
+  await check('a finished run whose agent still owes work', async () => {
+    const { finishedButOwesWork } = await import('../server/run-state.mjs')
+    isTrue(finishedButOwesWork({ status: 'done', merge_status: null }, 'hub'), 'the gate gave up, nothing merged yet')
+    isTrue(finishedButOwesWork({ status: 'done', merge_status: 'blocked_dirty' }, 'hub'), 'a blocked merge')
+    isTrue(finishedButOwesWork({ status: 'done', merge_status: 'merging', finish_state: 'check_failed' }, 'hub'), 'the merge check keeps failing')
+    isTrue(finishedButOwesWork({ status: 'done', merge_status: 'merging' }, 'hub'), 'queued again')
+    isTrue(finishedButOwesWork({ status: 'failed', followup_since: '2026-12-24 20:00:00' }, 'off'), 'a follow-up')
+    isFalse(finishedButOwesWork({ status: 'done', merge_status: 'merged' }, 'hub'), 'merged')
+    isFalse(finishedButOwesWork({ status: 'done', merge_status: null }, 'off'), 'a repo Freilauf does not merge')
+    isFalse(finishedButOwesWork({ status: 'aborted', merge_status: null }, 'hub'), 'aborted')
+    isFalse(finishedButOwesWork({ status: 'running' }, 'hub'), 'not finished')
+  })
+
   await check('offset scan: without a newline nothing moves', () => {
     const r = scanNewBytes('claude', 'nur ein Stück', 7)
     equal(r.neuerOffset, 7, 'offset stays')
@@ -3575,6 +3636,8 @@ print(json.dumps([m.body_from_row(dict(row, supervisor=1)), m.body_from_row(dict
     isFalse(validateDescriptor({ ...h, bin: undefined }, 'harness').ok, 'no bin')
     isFalse(validateDescriptor({ ...h, subscription: 'yes' }, 'harness').ok, 'subscription must be a boolean')
     isFalse(validateDescriptor({ ...h, logPatterns: [] }, 'harness').ok, 'an empty log pattern list')
+    isTrue(validateDescriptor({ ...h, screens: [{ typ: 'auth_error', lines: [/x/], frame: /y/ }] }, 'harness').ok, 'a screen')
+    isFalse(validateDescriptor({ ...h, screens: [{ typ: 'auth_error', lines: ['x'] }] }, 'harness').ok, 'a screen without a RegExp')
     isFalse(validateDescriptor({ ...h, pulseId: null }, 'harness').ok, 'a missing function')
     // …and the optional fields really are optional in BOTH directions: adding
     // them must not make a valid descriptor invalid either.

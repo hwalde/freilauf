@@ -417,15 +417,34 @@ const plugin = {
 
   // cursor has NO hook for API errors (its hook enum knows beforeShellExecution,
   // afterFileEdit, stop, sessionEnd, beforeSubmitPrompt — nothing for a failed
-  // call), so the log scan is the only source. 'Cannot use this model' is
-  // cursor's loud rejection of an unknown model ID; it comes right at start and
-  // is a safe hit.
+  // call), so the log scan and the screen (`screens` below) are the only sources.
+  // 'Cannot use this model' is cursor's loud rejection of an unknown model ID; it
+  // comes right at start and is a safe hit.
   logPatterns: [
+    // First: a subagent's refusal says "Rate limited: "You've hit your usage limit …".
+    { typ: 'billing_error', re: /(^\W*|rate limited:\W*)You['’]ve hit your usage limit\b/i },
     { typ: 'rate_limit', re: /rate.?limit|\b429\b|too many requests|usage limit reached|out of (requests|credits)/i },
     { typ: 'auth_error', re: /\b(401|403)\b|not (logged in|authenticated)|unauthori[sz]ed|please run .?cursor-agent login|choose a sign-in method|invalid api key/i },
     { typ: 'billing_error', re: /\b402\b|insufficient (credits|funds)|billing|subscription (expired|required)|hard limit/i },
     { typ: 'model_error', re: /Cannot use this model/i },
     { typ: 'provider_error', re: new RegExp(`${HTTP_5XX.source}|overloaded|unavailable|connection (error|refused|closed)|ECONNRE|ETIMEDOUT|fetch failed|stream (error|disconnected)`, 'i') },
+  ],
+
+  /**
+   * The dialogs Grok Build stops at (measured with 2.0.21 and 2.0.25). It paints
+   * the whole screen and prints no line, so `logPatterns` never sees them.
+   *
+   * The usage limit is `billing_error`, not `rate_limit`: it lasts until the
+   * monthly cycle ends, and every way out before that (a spend limit, a bigger
+   * plan, another model) is a person's decision. Waiting and retrying are not.
+   */
+  screens: [
+    { typ: 'billing_error', frame: /┃/, without: /[╭╰]─/, lines: [
+      /┃\s+You['’]ve hit your usage limit\b/i,
+      /┃\s+1 \(.\) \S/,
+      /┃\s+↑\/↓ navigate/,
+    ] },
+    { typ: 'auth_error', without: /[╭╰]─/, lines: [/^\s+Choose a sign-in method\s*$/i, /^\s+(▶ )?Sign in with /i, /^\s*Select ↑\/↓/] },
   ],
 
   /**

@@ -198,8 +198,10 @@ export function incidentById(id) { return db.prepare('SELECT * FROM incidents WH
  * - Occurrence BEFORE the resolution (straggler from the transcript): only count it.
  * - Two sources see the same event (hook + transcript within 90 s): do not
  *   count it twice.
+ * - `standing`: the caller sees the agent stopped at it NOW, so it is no redraw
+ *   and the echo veto does not apply (the screen, `screenIsNews()`).
  */
-export async function reportIncident(runId, { typ, quelle, schwere = 'rot', beleg = null, tsMs = Date.now(), noNotify = false }) {
+export async function reportIncident(runId, { typ, quelle, schwere = 'rot', beleg = null, tsMs = Date.now(), noNotify = false, standing = false }) {
   const ts = dbTime(tsMs)
   const letzter = runId === null
     ? db.prepare(`SELECT * FROM incidents WHERE run_id IS NULL AND typ = ? ORDER BY id DESC LIMIT 1`).get(typ)
@@ -222,7 +224,7 @@ export async function reportIncident(runId, { typ, quelle, schwere = 'rot', bele
     // that ESCALATES the severity is not an echo whatever the activity says: a
     // hook or a confirmed transcript error is stronger evidence than the veto,
     // and its moment is a new statement worth recording.
-    const echo = !dedupe && !hoch && echoVetoed(runId, letzter.zuletzt_gesehen)
+    const echo = !standing && !dedupe && !hoch && echoVetoed(runId, letzter.zuletzt_gesehen)
     db.prepare(`UPDATE incidents SET anzahl = anzahl + ?,
                 zuletzt_gesehen = CASE WHEN ? THEN zuletzt_gesehen ELSE max(zuletzt_gesehen, ?) END,
                 schwere = CASE WHEN ? THEN 'rot' ELSE schwere END,
@@ -235,7 +237,7 @@ export async function reportIncident(runId, { typ, quelle, schwere = 'rot', bele
     db.prepare(`UPDATE incidents SET anzahl = anzahl + 1 WHERE id = ?`).run(letzter.id)
     ereignis = 'zusatz'
     row = incidentById(letzter.id)
-  } else if (letzter && echoVetoed(runId, letzter.geloest_am)) {
+  } else if (letzter && !standing && echoVetoed(runId, letzter.geloest_am)) {
     // The agent has demonstrably worked SINCE this incident was closed, so it is
     // not blocked by an API error and this hit is text on its screen — the
     // rateLogHit() veto, applied to the one path that never had it. Counted like

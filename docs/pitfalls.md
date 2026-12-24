@@ -165,6 +165,13 @@ change are in `AGENTS.md`.
   entries run only with `GROK_CURSOR_HOOK_ENTRIES=1`. The update drops the old login.
   A repository with its own `.cursor/hooks.json` keeps the hub's hooks out, so its
   runs end only by `fl-report done`.
+- Grok Build positions every row with `CSI row;col H` and redraws only the cells that
+  changed: a recording of 3.5 MB holds one line break, and a sentence can stand in it
+  in pieces (`You'v`, `hit your u`, `age limit`). Only the rendered pane
+  (`capture-pane`) has the text. claude and opencode record without line breaks
+  too (measured December 2026); their errors come by hook, transcript and store.
+- The usage limit and the sign-in are dialogs that wait for a key: no hook fires, the
+  process lives, the transcript stands still.
 - The model list depends on the account's plan: a free account knows one model and
   refuses every other id. Ids with the effort suffix (`…-medium`) are accepted
   although the list no longer shows them.

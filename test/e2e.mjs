@@ -24,6 +24,7 @@ import { WebSocket } from 'ws'
 import { request as httpRequest } from 'node:http'
 import { group, check, skipped, equal, isTrue, isFalse, contains, waitFor, summary, counter } from './mini.mjs'
 import { newSandbox, sh, hasBinary, freePort, PROJECT } from './sandbox-env.mjs'
+import { limitScreen, workingScreen, signInScreen, paint } from './cursor-screens.mjs'
 
 const ECHT = process.argv.includes('--echt')
 // User-specified test model for opencode/hermes (cheap, tool-capable).
@@ -1507,6 +1508,85 @@ try {
     equal(v.length, 1, `exactly one incident (has: ${JSON.stringify(v.map(x => [x.typ, x.schwere]))})`)
     equal(v[0].typ, 'model_error', 'classified as a model error')
     contains(v[0].beleg, 'Cannot use this model', 'evidence is the line')
+  })
+
+  // cursor paints its dialogs and prints no line: the raw bytes go to the real pane,
+  // tmux draws them, and the watcher reads what it drew.
+  const cursorShows = async (rows) => {
+    const j = await laufStarten({ repo_id: repoId, harness: 'cursor', prompt: 'E2E-cursor-screen', expected_minutes: '45' })
+    const s = await sessionMerken(j.runId)
+    const screen = async () => (await sh('tmux', ['capture-pane', '-p', '-t', `=${s}:`])).stdout
+    await waitFor(async () => (await screen()).includes('ready for input'), { what: 'the stub agent is up' })
+    await watcherTick()
+    await sh('tmux', ['resize-window', '-t', `=${s}:`, '-x', '200', '-y', '50'])
+    const tty = (await sh('tmux', ['display', '-p', '-t', `=${s}:`, '#{pane_tty}'])).stdout.trim()
+    writeFileSync(tty, '\x1b[2J' + paint(rows))
+    const last = rows.findLast(z => z.replace(/[│\s]/g, '')).slice(41, 60).trim()
+    await waitFor(async () => (await screen()).includes(last), { what: 'the screen is drawn' })
+    return j.runId
+  }
+  await check('cursor at its usage limit: RED at once and announced, once for as long as the dialog stands', async () => {
+    const id = await cursorShows(limitScreen)
+    await watcherTick()
+    let v = vorfaelle(id)
+    equal(v.map(x => `${x.typ} ${x.schwere} ${x.quelle}`).join(), 'billing_error rot screen', 'one incident')
+    contains(v[0].beleg, 'monthly cycle ends on 1/14/2027', 'which says until when')
+    equal(ereignisse(id).filter(k => k === 'notified').length, 1, 'notified')
+    await watcherTick()
+    v = vorfaelle(id)
+    equal(v[0].anzahl, 1, 'the next pass sees the same dialog, not a second problem')
+    equal(ereignisse(id).filter(k => k.startsWith('incident:')).join(), 'incident:neu', 'and writes nothing')
+    // Resolved by hand it stays resolved, until the agent has worked and stops again.
+    await postForm(`/api/incidents/${v[0].id}/resolve`, {})
+    isTrue(!!vorfaelle(id)[0].geloest_am, 'resolved')
+    await watcherTick()
+    isTrue(!!vorfaelle(id)[0].geloest_am, 'the dialog that still stands does not undo it')
+    db.prepare(`UPDATE runs SET last_activity_at=datetime('now','+5 seconds') WHERE id=?`).run(id)
+    await watcherTick()
+    equal(vorfaelle(id)[0].geloest_am, null, 'a new stop reopens it')
+  })
+  await check('a finished cursor run at the dialog: reported while its work is open, settled with it', async () => {
+    const id = await cursorShows(limitScreen)
+    db.prepare(`UPDATE runs SET status='done', ended_at=datetime('now'), merge_status='blocked_dirty' WHERE id=?`).run(id)
+    await watcherTick()
+    equal(vorfaelle(id).map(x => `${x.typ} ${x.schwere} ${x.geloest_am}`).join(), 'billing_error rot null', 'one open incident')
+    await watcherTick()
+    equal(`${vorfaelle(id)[0].geloest_am} ${vorfaelle(id)[0].anzahl}`, 'null 1', 'which stays, and stays one')
+    // The merge check that keeps failing after the gate's time is up.
+    db.prepare(`UPDATE runs SET merge_status='merging', finish_state='check_failed', finish_started_at=datetime('now') WHERE id=?`).run(id)
+    await watcherTick()
+    equal(vorfaelle(id)[0].geloest_am, null, 'open in this state too')
+    db.prepare(`UPDATE runs SET merge_status='merged', finish_state=NULL WHERE id=?`).run(id)
+    await watcherTick()
+    isTrue(!!vorfaelle(id)[0].geloest_am, 'merged: nobody waits for this agent any more')
+  })
+  await check('cursor at its sign-in screen: a red login incident', async () => {
+    const id = await cursorShows(signInScreen)
+    await watcherTick()
+    equal(vorfaelle(id).map(x => `${x.typ} ${x.schwere}`).join(), 'auth_error rot', 'one incident')
+    // With it the login's return reaches this run (server/login-recovery.mjs).
+    db.prepare(`UPDATE runs SET last_activity_at=datetime('now','-2 hours') WHERE id=?`).run(id)
+    db.prepare(`UPDATE incidents SET erst_gesehen=datetime('now','-2 hours') WHERE run_id=?`).run(id)
+    const auth = process.env.FREILAUF_CURSOR_AUTH
+    mkdirSync(dirname(auth), { recursive: true })
+    writeFileSync(auth, JSON.stringify({ 'cursor::session': { key: 'x' } }))
+    const at = new Date(Date.now() - 10 * 60_000)
+    utimesSync(auth, at, at)
+    const { recoverLogins } = await import('../server/login-recovery.mjs')
+    try { await recoverLogins() } finally { rmSync(auth, { force: true }) }
+    const r = lauf(id)
+    if (r.tmux_session) sessions.add(r.tmux_session)
+    isTrue(ereignisse(id).includes('login_resume'), 'a resume was tried')
+    isFalse(ereignisse(id).includes('resume_refused'), 'and not refused')
+    equal(r.status, 'running', 'the run goes on')
+    equal(ereignisse(id).filter(k => k === 'tmux_started').length, 2, 'in a new session')
+    isTrue(!!vorfaelle(id)[0].geloest_am, 'and the incident is settled')
+  })
+  await check('a working cursor agent with the text of the limit dialog on its screen: no incident', async () => {
+    const id = await cursorShows(workingScreen)
+    await watcherTick()
+    await watcherTick()
+    equal(vorfaelle(id).length, 0, 'none')
   })
 
   let RH = null   // "hermes" run (the stub ignores the harness; the hub's patterns do not)
