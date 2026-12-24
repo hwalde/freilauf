@@ -707,8 +707,8 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
   (`screenIsNews()`), and one resolved by hand stays resolved until the agent has
   worked again or the dialog was gone in between.
 - That holds for a finished run too while its agent still owes work
-  (`finishedButOwesWork()`): `done` closes such an incident only once the work is
-  merged, the follow-up has ended or the session is closed.
+  (`finishedButOwesWork()`): `done` closes such an incident only once nobody
+  expects anything of that agent any more, or its session is closed.
 - cursor's usage limit is `billing_error`: it lasts until the billing cycle ends and
   only a person can lift it earlier. Nothing retries it, and no gate holds cursor
   runs back.
