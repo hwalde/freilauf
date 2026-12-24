@@ -230,7 +230,8 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
 ## Quota and gates
 
 - `budgetGate(harness, model, provider)` names no vendor: it asks the coding
-  agent's declared `gate`, else the provider's, else nothing;
+  agent's declared `gate`, else the provider's, else nothing; an agent on its
+  own subscription without a gate is not gated by any provider;
   `LEGACY_DEFAULT_GATE='openrouter'` covers a provider-less model slug. The
   on/off switch is read by the caller (`askGate()`), a gate that throws does
   not block, and a blocked start becomes `deferred` with the window and its
@@ -264,10 +265,13 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
 - Both panel caches (`usage.mjs`, `balances.mjs`) are keyed on the enabled
   plugin set, stale-while-revalidate, warmed at startup, and release their
   in-flight flag from the promise.
-- Cursor's spending percentages are read from the display sentences of
-  `GetCurrentPeriodUsage`; dollars are the fallback and
-  `cursor_included_usd` the fallback of that; the gate picks the Auto or API
-  bucket by the run's model.
+- Cursor has no budget gate: it refuses calls itself, and named models go on
+  running on granted credit after the API pool is full.
+- Cursor's panel shows the Auto pool (`autoPercentUsed`), the API pool and the
+  granted credit (`GetCreditGrantsBalance`). `totalPercentUsed` and Cursor's
+  "included total usage" sentence are the mean of both pools, never the Auto
+  figure. Dollars are the fallback and `cursor_included_usd` the fallback of
+  that.
 - OpenRouter routing (`serving provider: auto`): one widget with open/auto/pin;
   a minimum quantization is a lower bound derived from the rank in
   `openrouter-routing.mjs` (never an enumeration stored anywhere); providers

@@ -926,7 +926,9 @@ try {
       const claude = await budgetGate('claude', 'claude-sonnet-5')
       isTrue(!!claude && /Claude quota/.test(claude.reason), 'a claude run by the claude gate')
       const cursor = await budgetGate('cursor', 'auto')
-      isTrue(!!cursor && /Cursor/.test(cursor.reason), 'a cursor run by the cursor gate')
+      isTrue(cursor === null, 'cursor has no gate, not even at 99.5 % of its period')
+      isTrue(await budgetGate('cursor', 'auto', 'openrouter') === null,
+        'and an empty OpenRouter account never holds back a subscription agent')
 
       setSetting('deepseek_gate_on', '0')
       isFalse(await budgetGate('hermes', 'deepseek/deepseek-v4', 'deepseek'),
@@ -937,9 +939,6 @@ try {
       setSetting('claude_gate_on', '0')
       isFalse(await budgetGate('claude', 'claude-sonnet-5'),
         'switched off, the claude gate cannot block even a full quota')
-      setSetting('cursor_gate_on', '0')
-      isFalse(await budgetGate('cursor', 'auto'),
-        'switched off, the cursor gate cannot block')
     } finally {
       global.fetch = echt
       for (const [k, v] of Object.entries(alt)) {
@@ -948,7 +947,6 @@ try {
       setSetting('claude_gate_on', '1')
       setSetting('deepseek_gate_on', '1')
       setSetting('openrouter_gate_on', '1')
-      setSetting('cursor_gate_on', '1')
     }
   })
 
@@ -1012,7 +1010,7 @@ try {
     }
   })
 
-  await check('cursor gate measures the included usage against its own threshold', async () => {
+  await check('usageGateBlocked measures a subscription against the threshold it is given', async () => {
     const echt = global.fetch
     const auth = join(sandbox, 'cursor-gate-auth.json')
     writeFileSync(auth, JSON.stringify({ accessToken: 't' }))
@@ -1026,17 +1024,17 @@ try {
       return { ok: true, json: async () => ({ membershipType: 'pro' }) }
     }
     try {
-      const { cursorGateBlocked } = await cu(1)
-      const g = await cursorGateBlocked(95, 20)
+      const { usageGateBlocked } = await cu(1)
+      const g = await usageGateBlocked('cursor', { threshold: 95 })
       isTrue(g.blocked, '99.5 % blocks against a threshold of 95')
       contains(g.reason, 'Cursor', 'the reason names the provider')
 
-      const { cursorGateBlocked: g2 } = await cu(2)
-      isFalse((await g2(99.9, 20)).blocked, '99.5 % passes against a threshold of 99.9')
+      const { usageGateBlocked: g2 } = await cu(2)
+      isFalse((await g2('cursor', { threshold: 99.9 })).blocked, '99.5 % passes against a threshold of 99.9')
 
       process.env.FREILAUF_CURSOR_AUTH = join(sandbox, 'missing-cursor-gate-auth.json')
-      const { cursorGateBlocked: g3 } = await cu(3)
-      isFalse((await g3(95, 20)).blocked, 'no token → no signal → the gate stays open')
+      const { usageGateBlocked: g3 } = await cu(3)
+      isFalse((await g3('cursor', { threshold: 95 })).blocked, 'no token → no signal → the gate stays open')
 
       process.env.FREILAUF_CURSOR_AUTH = auth
       global.fetch = async (url) => {
@@ -1050,8 +1048,8 @@ try {
         if (u.includes('GetAggregatedUsageEvents')) return { ok: true, json: async () => ({ totalCostCents: 3610 }) }
         return { ok: true, json: async () => ({ membershipType: 'pro' }) }
       }
-      const { cursorGateBlocked: g4 } = await cu(4)
-      isFalse((await g4(95, 20)).blocked, '100 % of the $20 sticker does not block when spending % is 8')
+      const { usageGateBlocked: g4 } = await cu(4)
+      isFalse((await g4('cursor', { threshold: 95 })).blocked, '100 % of the $20 sticker does not block when spending % is 8')
     } finally {
       global.fetch = echt
       if (alt === undefined) delete process.env.FREILAUF_CURSOR_AUTH; else process.env.FREILAUF_CURSOR_AUTH = alt
@@ -3390,49 +3388,50 @@ print(json.dumps([m.body_from_row(dict(row, supervisor=1)), m.body_from_row(dict
     equal(half.spent_usd, 10, 'included spend only')
     equal(half.remaining_usd, 10, 'remaining of the included pool')
   })
-  await check('cursor spending % is the bar, not 100 % of the dollar sticker', async () => {
-    const { cursorPeriodUsage, cursorBindingPct, cursorModelIsAuto } = await import('../server/harnesses/cursor.mjs')
-    const live = cursorPeriodUsage({
+  await check('cursor: Auto is its own pool, the total sentence is not its figure', async () => {
+    const { cursorPeriodUsage, pctFromCursorMessage } = await import('../server/harnesses/cursor.mjs')
+    equal(pctFromCursorMessage("You've used 64% of your included API usage"), 64, 'API sentence')
+    isTrue(pctFromCursorMessage("You've hit your usage limit") == null, 'the dollar sticker has no %')
+    // API pool full, Auto untouched: Cursor's Auto sentence says 4 %, which is
+    // the mean of both pools.
+    const full = cursorPeriodUsage({
       profile: { membershipType: 'pro' },
       period: {
-        autoBucketModels: ['composer-2.5', 'grok-4.5', 'auto'],
+        autoModelSelectedDisplayMessage: "You've used 4% of your included total usage",
+        namedModelSelectedDisplayMessage: "You've used 100% of your included API usage",
+        displayMessage: "You've hit your usage limit",
         planUsage: {
-          totalSpend: 3610, includedSpend: 2000, bonusSpend: 1610, limit: 2000,
-          autoPercentUsed: 1.602, apiPercentUsed: 64.2, totalPercentUsed: 7.293,
+          totalSpend: 2300, includedSpend: 2000, bonusSpend: 300, limit: 2000,
+          autoPercentUsed: 0, apiPercentUsed: 100, totalPercentUsed: 4.0888888888888895,
         },
       },
     })
-    equal(live.spent_usd, 20, 'dollars still say the $20 sticker is gone')
-    equal(live.pct, 64.2, 'headline is the fuller of the two bars')
-    equal(live.auto_pct, 7.3, 'Auto UI shows total usage, not autoPercentUsed 1.6')
-    equal(live.api_pct, 64.2, 'API bucket — named models still have room')
-    isTrue(cursorModelIsAuto('auto', live.auto_models) === true, 'auto is Auto')
-    isTrue(cursorModelIsAuto('composer-2.5', live.auto_models) === true, 'composer is Auto')
-    isTrue(cursorModelIsAuto('claude-opus-5-thinking-high', live.auto_models) === false, 'claude is API')
-    equal(cursorBindingPct(live, 'auto'), 7.3, 'an Auto run is gated on total usage')
-    equal(cursorBindingPct(live, 'claude-opus-5'), 64.2, 'a claude run is gated on API')
-    equal(cursorBindingPct(live, null), 64.2, 'unknown model takes the fuller bucket, not the dollars')
-  })
-  await check('cursor usage bars read the display messages, not a guessed field', async () => {
-    const { cursorPeriodUsage, pctFromCursorMessage } = await import('../server/harnesses/cursor.mjs')
-    equal(pctFromCursorMessage("You've used 9% of your included total usage"), 9, 'Auto sentence')
-    equal(pctFromCursorMessage("You've used 64% of your included API usage"), 64, 'API sentence')
-    isTrue(pctFromCursorMessage("You've hit your usage limit") == null, 'the dollar sticker has no %')
-    const live = cursorPeriodUsage({
-      profile: { membershipType: 'pro' },
+    equal(full.auto_pct, 0, 'Auto is untouched, not 4 %')
+    equal(full.api_pct, 100, 'the API pool is used up')
+    equal(full.total_pct, 4.1, 'the mean keeps its own field')
+    equal(full.pct, 100, 'headline is the fuller pool')
+    isTrue(!('credit_pct' in full), 'no grant answered, no credit claimed')
+    const noFields = cursorPeriodUsage({
       period: {
         autoModelSelectedDisplayMessage: "You've used 9% of your included total usage",
         namedModelSelectedDisplayMessage: "You've used 64% of your included API usage",
-        displayMessage: "You've hit your usage limit",
-        planUsage: {
-          totalSpend: 4316, includedSpend: 2000, bonusSpend: 2316, limit: 2000,
-          autoPercentUsed: 3.17, apiPercentUsed: 50, totalPercentUsed: 8.72,
-        },
+        planUsage: { limit: 2000, includedSpend: 2000 },
       },
     })
-    equal(live.auto_pct, 9, 'Auto bar is the sentence, not autoPercentUsed 3.2 or total 8.7')
-    equal(live.api_pct, 64, 'API bar is the sentence, not the stale 50 on the field')
-    equal(live.auto_note, "You've used 9% of your included total usage", 'the hint travels with the bar')
+    isTrue(noFields.auto_pct === null, 'an unreported Auto pool is unknown, not the total')
+    equal(noFields.total_pct, 9, 'the sentence is the total')
+    equal(noFields.api_pct, 64, 'the API sentence is its own pool')
+  })
+  await check('cursor credit grants: what is left, and nothing where there is none', async () => {
+    const { cursorCredit } = await import('../server/harnesses/cursor.mjs')
+    const c = cursorCredit({ hasCreditGrants: true, creditBalanceCents: '1000', totalCents: '2500', usedCents: '1500' })
+    equal(c.credit_remaining_usd, 10, 'remaining in dollars, from string cents')
+    equal(c.credit_total_usd, 25, 'granted')
+    equal(c.credit_pct, 60, 'used share, like the other bars')
+    equal(cursorCredit({ hasCreditGrants: true, creditBalanceCents: '0', totalCents: '2500' }).credit_pct, 100, 'spent')
+    isTrue(cursorCredit(null) === null, 'no answer')
+    isTrue(cursorCredit({ hasCreditGrants: false }) === null, 'no grant')
+    isTrue(cursorCredit({ hasCreditGrants: true, totalCents: '2500' }) === null, 'no balance is unknown, not 0')
   })
   await check('Grok Build as cursor-agent: its model list, its login store, its hook switch', async () => {
     const { readCursorLogin } = await import('../server/harnesses/cursor.mjs')
@@ -4845,7 +4844,7 @@ print(json.dumps([m.body_from_row(dict(row, supervisor=1)), m.body_from_row(dict
     // allowlist — the threshold would look configurable and never stick.
     const keys = allPluginSettingKeys()
     for (const k of ['claude_gate_on', 'claude_gate_5h', 'claude_gate_7d', 'claude_gate_fable',
-      'cursor_gate_on', 'cursor_gate_pct', 'cursor_included_usd',
+      'cursor_included_usd',
       'openrouter_gate_on', 'openrouter_min_eur', 'deepseek_gate_on', 'deepseek_min_usd']) {
       isTrue(keys.includes(k), `${k} is in the allowlist`)
     }

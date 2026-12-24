@@ -344,7 +344,7 @@ and does without.
 | `transcript(run, {tail, chars})` | fn or async fn (optional) | the tail of what this run's agent said and did, from the CLI's OWN record: `{ source?, messages: [{role, at, text}] }`, oldest first, at most `tail` messages, or `null` when there is no record for this run. `role` is `user`, `assistant`, `tool` (a call) or `result` (a tool's answer); a call and a result are ONE line each; `at` is ISO 8601 or `null` where the record carries no time (never invented). The hub bounds the answer by `chars`, so a reader only has to keep its own reading cheap (read the end of a file, keep the newest rows). Without it, or on `null`, the hub falls back to the live pane's screen and then to the terminal recording, and `GET /api/runs/<id>/transcript` says which `source` answered. claude reads its JSONL, cursor its transcript, opencode its store; hermes has none yet. Never write what it read anywhere: a transcript can hold a secret the agent printed |
 | `retireConversation(run)` | fn or async fn (optional) | called before a FRESH agent starts under a run that already had a conversation (the handover above), for a CLI that would refuse or reuse the id the hub hands it at launch. Moves the old conversation aside and returns where it went, or `null` when there was none. claude renames `<run id>.jsonl`, because `--session-id <run id>` refuses an id whose transcript exists |
 | `loginState()` | fn (optional) | the CLI's own login store: `{present, writtenAtMs, expiresAtMs}` (`expiresAtMs: null` = names none), or `null` when it could not be read; never the token. Lets `server/login-recovery.mjs` clear the runs that stopped at an expired login once the store is newer than the failure. For a CLI that rewrites the store on a login and on a successful refresh |
-| `usage(ctx)` | async fn | subscription usage for the overview panel, or `null`. Shapes in `usage.mjs`: `{kind:'claude', …}` / `{kind:'cursor', plan, spent_usd, included_usd, included_estimated?, bonus_usd?, remaining_usd, auto_pct?, api_pct?, auto_note?, api_note?, auto_models?, pct, cycle_end}`. For cursor, `auto_pct` / `api_pct` come from Cursor's own display messages when those sentences carry a `%`; the numeric fields are the fallback. `spent_usd` is the included-dollar estimate and is not the bar. |
+| `usage(ctx)` | async fn | subscription usage for the overview panel, or `null`. Shapes in `usage.mjs`: `{kind:'claude', …}` / `{kind:'cursor', plan, spent_usd, included_usd, included_estimated?, bonus_usd?, remaining_usd, auto_pct, api_pct, total_pct, credit_total_usd?, credit_remaining_usd?, credit_pct?, pct, cycle_end}`. For cursor, `auto_pct` / `api_pct` are the two pools, `total_pct` their weighted mean, and `credit_*` the granted credit (`credit_pct` = used). `spent_usd` is the included-dollar estimate and is not the bar. |
 
 ### `modelArgs(run, ctx)` takes a context now
 
@@ -1328,7 +1328,7 @@ makes two plugins declaring a field called `threshold` harmless. A field **with*
 one is stored under exactly that name — and that is why the rebuild needed no
 settings migration at all: the built-in gates declare the keys they have always
 used (`claude_gate_on`, `claude_gate_5h`, `claude_gate_7d`,
-`claude_gate_fable`, `cursor_gate_on`, `cursor_gate_pct`, `cursor_included_usd`,
+`claude_gate_fable`, `cursor_included_usd`,
 `openrouter_gate_on`, `openrouter_min_eur`, `deepseek_gate_on`,
 `deepseek_min_usd`). `openrouter_min_eur` holds a **dollar** figure and keeps
 its name for the same reason: renaming a stored key would need a migration for
@@ -1342,7 +1342,7 @@ claude-window mathematics and **two meters that name no vendor**:
 | Function | Measures | Used by |
 |---|---|---|
 | `balanceGateBlocked(pluginId, {minimum, currency, unavailableBlocks, label})` | the plugin's `balance()` | openrouter, deepseek |
-| `usageGateBlocked(pluginId, {threshold, includedFallback, label, pctFrom})` | the plugin's `usage()` — spending % of the running period (cursor: Auto vs API; dollar quotient only when no spending % is present) | cursor |
+| `usageGateBlocked(pluginId, {threshold, includedFallback, label, pctFrom})` | the plugin's `usage()` — spending % of the running period (dollar quotient only when no spending % is present) | no built-in plugin; for external ones |
 | `claudeGateBlocked(quota, model, {five, seven, fable})` | the claude windows, each against its own threshold | claude |
 | `providerRemaining(pluginId, currency)` | one cached balance reading (2 min TTL) | the two above |
 
@@ -1358,8 +1358,8 @@ the previous reading — it is still the best there is.
 **The gate still asks the plugin directly, not the aggregators.**
 `balances.mjs` and `usage.mjs` reach the database through `coding-agents.mjs`,
 and the gate sits on the launch path; one number from one plugin does not need
-an aggregator. `openrouterGateBlocked`, `deepseekGateBlocked` and
-`cursorGateBlocked` still exist as one-line wrappers, and the reason is
+an aggregator. `openrouterGateBlocked` and `deepseekGateBlocked`
+still exist as one-line wrappers, and the reason is
 specific: the unit suite cache-busts `quota.mjs` to get a fresh meter cache per
 case, and a delegation into the plugin would import the un-busted module back
 and hand it the previous case's reading.

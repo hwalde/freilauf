@@ -565,6 +565,3 @@ export const openrouterGateBlocked = (minimum = 5) =>
 
 export const deepseekGateBlocked = (minimum = 2) =>
   balanceGateBlocked('deepseek', { minimum, unavailableBlocks: true })
-
-export const cursorGateBlocked = (threshold = 95, includedFallback = 20) =>
-  usageGateBlocked('cursor', { threshold, includedFallback })

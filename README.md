@@ -50,7 +50,7 @@ Freilauf does, and it only goes forward.
   schedule — and a **Quick Run** button on every page starts one from a saved
   favorite in two fields.
 - **Watched, not trusted.** A budget gate before the start (Claude's 5-hour and
-  7-day windows, Cursor's period, OpenRouter and DeepSeek credits — each
+  7-day windows, OpenRouter and DeepSeek credits — each
   optional, each with its own threshold), progress and cost while it runs,
   incidents when a provider fails or a rate limit hits (detected from the
   outside, because an agent that hit a rate limit cannot report anything), a

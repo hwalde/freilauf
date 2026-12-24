@@ -52,7 +52,7 @@ das tut Freilauf, und es geht nur vorwärts.
   Namen und Zeitplan — und ein **Quick-Run**-Button auf jeder Seite startet
   einen aus einem gespeicherten Favoriten mit zwei Feldern.
 - **Beobachtet, nicht geglaubt.** Ein Budget-Gate vor dem Start (Claudes
-  5-Stunden- und 7-Tage-Fenster, Cursors Abrechnungsperiode, OpenRouter- und
+  5-Stunden- und 7-Tage-Fenster, OpenRouter- und
   DeepSeek-Guthaben — jedes optional, jedes mit eigener Schwelle), Fortschritt
   und Kosten währenddessen, Vorfälle, wenn ein Anbieter ausfällt oder ein
   Rate-Limit zuschlägt (von außen erkannt, denn ein Agent im Rate-Limit kann

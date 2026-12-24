@@ -888,7 +888,7 @@ async function sideRail(repoId) {
     const werte = d.kind === 'claude'
       ? [['5h', d.five], ['7d', d.seven]]
       : d.kind === 'cursor' && (d.auto_pct != null || d.api_pct != null)
-        ? [[t('usage.cursor_auto'), d.auto_pct], [t('usage.cursor_api'), d.api_pct]]
+        ? [[t('usage.cursor_auto'), d.auto_pct], [t('usage.cursor_api'), d.api_pct], ['$', d.credit_pct]]
         : [[u.harness.slice(0, 3), d.pct]]
     for (const [kurz, pct] of werte) {
       if (pct == null) continue
@@ -1082,9 +1082,9 @@ export async function usagePanel() {
         ${scoped}</div>`
     }
     if (d.kind === 'cursor') {
-      // Cursor already writes the percentages into autoModelSelectedDisplayMessage
-      // / namedModelSelectedDisplayMessage. Those sentences are the bar and sit
-      // next to it as the hint; dollars stay in the tooltip.
+      // One bar per pool, plus the granted credit when there is some: a full API
+      // pool goes on running on it, and the row has to say so. The total is the
+      // mean of the two pools and stays in the tooltip with the dollars.
       const money = d.spent_usd != null
         ? t(d.included_estimated ? 'usage.spent_est'
           : (d.bonus_usd > 0 ? 'usage.spent_bonus' : 'usage.spent'),
@@ -1096,10 +1096,23 @@ export async function usagePanel() {
         : ''
       const days = d.cycle_end != null
         ? Math.max(0, Math.ceil((Date.parse(d.cycle_end) - Date.now()) / 86_400_000)) : null
+      const usd = (v) => fmtNum(v, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      const title = [
+        d.total_pct != null ? t('usage.cursor_total', { pct: fmtPercent(d.total_pct) }) : '', money,
+      ].filter(Boolean).join(' · ')
+      const onCredit = d.api_pct >= 100 && d.credit_remaining_usd > 0
       const bars = (d.auto_pct != null || d.api_pct != null)
-        ? `${d.auto_pct != null ? quotaBar(d.auto_pct, { label: t('usage.cursor_auto'), note: d.auto_note || '', title: money }) : ''}${
-            d.api_pct != null ? quotaBar(d.api_pct, { label: t('usage.cursor_api'), note: d.api_note || '', title: money }) : ''}`
-        : (d.pct != null ? quotaBar(d.pct, { title: money })
+        ? [
+            d.auto_pct != null ? quotaBar(d.auto_pct, { label: t('usage.cursor_auto'), title }) : '',
+            d.api_pct != null ? quotaBar(d.api_pct, {
+              label: t('usage.cursor_api'), note: onCredit ? t('usage.cursor_on_credit') : '', title,
+            }) : '',
+            d.credit_pct != null ? quotaBar(d.credit_pct, {
+              label: t('usage.cursor_credit'),
+              note: t('usage.cursor_credit_left', { left: usd(d.credit_remaining_usd), total: usd(d.credit_total_usd) }),
+            }) : '',
+          ].join('')
+        : (d.pct != null ? quotaBar(d.pct, { title })
           : `<span class="dim">${e(t('usage.unavailable'))}</span>`)
       return `<div class="usage-row"><b>${e(u.label)}</b>${d.plan ? ` <span class="dim">${e(d.plan)}</span>` : ''}
         ${bars}

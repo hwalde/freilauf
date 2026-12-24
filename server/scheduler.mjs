@@ -442,8 +442,9 @@ async function askGate(plugin, run) {
  * asked, and every gate is declared by the plugin that owns the account behind
  * it (`gate` in the descriptor, see docs/plugins.md).
  *
- * 1. the CODING AGENT's gate, when it declares one — claude and cursor run on
- *    their own subscription, and no provider is involved at all;
+ * 1. the CODING AGENT's gate, when it declares one or runs on a subscription of
+ *    its own: no provider is involved then, so a subscription agent WITHOUT a
+ *    gate (cursor) is not gated at all, least of all by OpenRouter's balance;
  * 2. otherwise the MODEL PROVIDER's gate — OpenRouter credits, the DeepSeek
  *    balance;
  * 3. otherwise nothing. A known provider WITHOUT a gate (opencode-zen reports
@@ -460,7 +461,7 @@ async function askGate(plugin, run) {
 export async function budgetGate(harness, model = null, provider = null) {
   const run = { harness, model, provider }
   const hp = getPlugin(harness)
-  if (hp?.gate) return askGate(hp, run)
+  if (hp?.gate || hp?.subscription) return askGate(hp, run)
   const pp = provider ? getPlugin(provider) : null
   if (pp) return pp.gate ? askGate(pp, run) : null
   return askGate(getPlugin(LEGACY_DEFAULT_GATE), run)

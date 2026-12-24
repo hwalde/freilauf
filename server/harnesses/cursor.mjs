@@ -63,12 +63,7 @@ function round1(n) {
   return Math.round(Number(n) * 10) / 10
 }
 
-/**
- * Cursor already writes the percentage it shows the operator into
- * `autoModelSelectedDisplayMessage` / `namedModelSelectedDisplayMessage`.
- * Those sentences are the source of truth; the numeric fields next to them
- * have disagreed with them (and with each other) on this installation.
- */
+/** The percentage in one of Cursor's own sentences, or null when it has none. */
 export function pctFromCursorMessage(text) {
   if (text == null || text === '') return null
   const m = String(text).match(/(\d+(?:\.\d+)?)\s*%/)
@@ -76,68 +71,46 @@ export function pctFromCursorMessage(text) {
 }
 
 /**
- * Cursor's Auto/Composer bucket vs the named-API bucket. `null` means the
- * list did not say — the gate then takes the fuller of the two percentages
- * rather than guessing a model into the cheaper pool.
+ * The free credit Cursor granted the account (GetCreditGrantsBalance), or null
+ * when there is none or the endpoint stays silent. Named models keep running on
+ * it after the API pool reads 100 %, so without it the panel says "used up"
+ * about an account that still answers.
  */
-export function cursorModelIsAuto(model, autoModels = []) {
-  if (!model) return null
-  const m = String(model).toLowerCase()
-  if (m === 'auto' || m === 'default') return true
-  const list = Array.isArray(autoModels) ? autoModels : []
-  if (!list.length) return null
-  return list.some((id) => {
-    const x = String(id).toLowerCase()
-    return m === x || m.startsWith(`${x}-`)
-  })
+export function cursorCredit(grants) {
+  const totalC = cents(grants?.totalCents)
+  const leftC = cents(grants?.creditBalanceCents)
+  if (!grants?.hasCreditGrants || !totalC || leftC == null) return null
+  const left = Math.min(Math.max(0, leftC), totalC)
+  return {
+    credit_total_usd: usd(totalC),
+    credit_remaining_usd: usd(left),
+    credit_pct: round1((1 - left / totalC) * 100),
+  }
 }
 
 /**
- * Which spending % binds this run: Auto/Composer uses Cursor's "included
- * total usage" (`auto_pct`, from the Auto display sentence), named models
- * use the API bucket, the fuller of the two when the model cannot be placed.
- */
-export function cursorBindingPct(data, model) {
-  if (!data) return null
-  const auto = cursorModelIsAuto(model, data.auto_models)
-  if (auto === true && data.auto_pct != null) return data.auto_pct
-  if (auto === false && data.api_pct != null) return data.api_pct
-  if (data.auto_pct != null && data.api_pct != null) return Math.max(data.auto_pct, data.api_pct)
-  return data.pct ?? null
-}
-
-/**
- * Turn GetCurrentPeriodUsage (+ optional aggregation fallback) into the
- * panel/gate shape. Pure so the included-vs-bonus split and the spending-%
- * vs dollar split can be tested without talking to api2.cursor.sh.
+ * Turn GetCurrentPeriodUsage (+ aggregation fallback, + credit grants) into
+ * the panel's shape. Pure, so it can be tested without talking to
+ * api2.cursor.sh.
  *
- * Two numbers in the payload, and they are not the same meter:
+ * The account has two pools, and the payload three percentages:
  *
- *   - **Dollars** (`includedSpend` / `limit`, `bonusSpend` on the side).
- *     Retail-value estimate. Cursor's own `displayMessage` is this quotient.
- *     It can sit at 100 % of the $20 sticker while calls still go through,
- *     because the included allocation is worth more than the plan price and
- *     because bonus usage is extra on top. Measured on this installation:
- *     includedSpend === limit, displayMessage "You've hit your usage limit",
- *     and the CLI kept answering.
- *   - **Spending %** is what Cursor throttles on. The payload already names
- *     it in English: `autoModelSelectedDisplayMessage` / `namedModelSelectedDisplayMessage`
- *     ("You've used 9% of your included total usage"). Those sentences are
- *     the bar. The numeric fields have been the wrong guess three times
- *     (`totalSpend/limit`, `includedSpend/limit`, `autoPercentUsed`).
- *     `displayMessage` is the dollar sticker ("You've hit your usage limit")
- *     and is not a spending %. Without a sentence, `totalPercentUsed` /
- *     `apiPercentUsed` remain the fallback.
+ *   - `autoPercentUsed`: Cursor's own models (Auto, Composer, Grok).
+ *   - `apiPercentUsed`: named third-party models.
+ *   - `totalPercentUsed`: the weighted mean of the two, NOT a pool. Cursor's
+ *     `autoModelSelectedDisplayMessage` ("4% of your included total usage")
+ *     quotes this one: with the API pool full and Auto untouched it says 4 %,
+ *     so that sentence must never be shown as the Auto pool's figure.
  *
- * `totalSpend` still includes `bonusSpend`. Dollars stay in the tooltip so
- * the extra is visible; they do not fill the bar when spending % is present.
- * Without spending % (older payload, tests) the dollar quotient remains the
- * fallback, capped at 100 %.
+ * `namedModelSelectedDisplayMessage` does quote its own pool and stays the
+ * first source for the API figure. Dollars (`includedSpend` / `limit`) reach
+ * 100 % of the plan's price while calls still go through; they stay in the
+ * tooltip and are the bar only when the payload carries no percentage.
  *
  * proto3 omits zeros: `remaining` missing while includedSpend equals
  * limit means 0 remaining, not "unknown".
  */
-export function cursorPeriodUsage({ period, agg, profile, includedFallback = 20 } = {}) {
+export function cursorPeriodUsage({ period, agg, profile, grants, includedFallback = 20 } = {}) {
   if (!profile && !agg && !period) return null
   const plan = period?.planUsage ?? null
   const limitC = cents(plan?.limit)
@@ -171,17 +144,12 @@ export function cursorPeriodUsage({ period, agg, profile, includedFallback = 20 
   const dollarPct = spentC != null && includedCents
     ? Math.min(100, Math.round((spentC / includedCents) * 1000) / 10)
     : null
-  const autoNote = String(period?.autoModelSelectedDisplayMessage ?? '').trim()
-  const apiNote = String(period?.namedModelSelectedDisplayMessage ?? '').trim()
-  const apiPct = pctFromCursorMessage(apiNote) ?? round1(plan?.apiPercentUsed)
-  const totalPct = round1(plan?.totalPercentUsed)
-  const autoPct = pctFromCursorMessage(autoNote) ?? totalPct ?? round1(plan?.autoPercentUsed)
+  const apiPct = pctFromCursorMessage(period?.namedModelSelectedDisplayMessage) ?? round1(plan?.apiPercentUsed)
+  const autoPct = round1(plan?.autoPercentUsed)
+  const totalPct = round1(plan?.totalPercentUsed) ?? pctFromCursorMessage(period?.autoModelSelectedDisplayMessage)
   const spending = autoPct != null || apiPct != null
     ? Math.max(autoPct ?? 0, apiPct ?? 0)
     : totalPct
-  const autoModels = Array.isArray(period?.autoBucketModels)
-    ? period.autoBucketModels.map(String)
-    : []
   const endMs = Number(period?.billingCycleEnd)
   return {
     kind: 'cursor',
@@ -193,9 +161,8 @@ export function cursorPeriodUsage({ period, agg, profile, includedFallback = 20 
     remaining_usd: usd(remainC),
     auto_pct: autoPct,
     api_pct: apiPct,
-    ...(autoNote ? { auto_note: autoNote } : {}),
-    ...(apiNote ? { api_note: apiNote } : {}),
-    ...(autoModels.length ? { auto_models: autoModels } : {}),
+    total_pct: totalPct,
+    ...cursorCredit(grants),
     pct: spending ?? dollarPct,
     cycle_end: Number.isFinite(endMs) && endMs > 0 ? new Date(endMs).toISOString() : null,
   }
@@ -473,28 +440,9 @@ const plugin = {
     { key: 'included_usd', settingKey: 'cursor_included_usd', type: 'number', default: 20, min: 0, step: 1, labelKey: 'settings.cursor_included', hintKey: 'settings.cursor_included_hint' },
   ],
 
-  /**
-   * The budget gate for a cursor run: the included usage of the running period
-   * against its own threshold. `label` is what the reason line says — the
-   * plugin's own label is "Cursor CLI", and a gate reason is about the account,
-   * not about the binary.
-   */
-  gate: {
-    label: 'Cursor',
-    fields: [
-      { key: 'gate_on', settingKey: 'cursor_gate_on', type: 'switch', default: 1, labelKey: 'settings.gate_cursor_on' },
-      { key: 'pct', settingKey: 'cursor_gate_pct', type: 'number', default: 95, min: 0, max: 100, step: 0.5, labelKey: 'settings.gate_cursor_pct', hintKey: 'settings.gate_cursor_pct_hint' },
-    ],
-    async check(ctx, values = {}, run = null) {
-      const { usageGateBlocked } = await import('../quota.mjs')
-      const g = await usageGateBlocked(plugin.id, {
-        threshold: values.pct ?? 95,
-        includedFallback: Number(ctx?.setting?.('included_usd', 20)) || 20,
-        pctFrom: (data) => cursorBindingPct(data, run?.model),
-      })
-      return g.blocked ? g : null
-    },
-  },
+  // Deliberately no `gate`: Cursor refuses a call itself when nothing is left,
+  // and no figure it reports predicts that — a full API pool goes on running on
+  // granted credit.
 
   /**
    * cursor can answer the hub's own small questions on its subscription.
@@ -648,13 +596,14 @@ const plugin = {
     const get = (path, init) => fetch(`${API()}${path}`, { headers, signal: AbortSignal.timeout(12_000), ...init })
       .then(r => (r.ok ? r.json() : null)).catch(() => null)
     const post = (path) => get(path, { method: 'POST', body: '{}' })
-    const [profile, agg, period] = await Promise.all([
+    const [profile, agg, period, grants] = await Promise.all([
       get('/auth/full_stripe_profile'),
       post('/aiserver.v1.DashboardService/GetAggregatedUsageEvents'),
       post('/aiserver.v1.DashboardService/GetCurrentPeriodUsage'),
+      post('/aiserver.v1.DashboardService/GetCreditGrantsBalance'),
     ])
     return cursorPeriodUsage({
-      period, agg, profile,
+      period, agg, profile, grants,
       includedFallback: Number(ctx?.setting?.('included_usd', 20)) || 20,
     })
   },

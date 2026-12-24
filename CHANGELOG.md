@@ -18,6 +18,20 @@ a day on which nothing was released.
 
 ## 2026-12-24
 
+### Changed
+
+- **The sidebar shows Cursor's usage as it is.** "Auto" is now the Auto pool's own
+  figure; before, it showed the mean of both pools, so a full API pool made an
+  untouched Auto look used. Credit that Cursor granted the account has its own bar,
+  and a full API pool says when named models go on running on that credit.
+
+### Removed
+
+- **The Cursor usage gate.** Freilauf no longer holds back Cursor runs: Cursor
+  refuses calls itself when nothing is left, while the gate also stopped runs that
+  would have worked. Its two settings are gone; Cursor runs that were waiting behind
+  it start by themselves.
+
 ### Fixed
 
 - **The daily digest no longer reports problems that are over.** A supervisor's

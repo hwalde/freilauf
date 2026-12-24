@@ -873,21 +873,14 @@ try {
     dbmod.setSetting('deepseek_min_usd', '2')
   })
 
-  await check('the cursor gate reads the real usage endpoint', async () => {
+  await check('cursor reports its two pools, and no gate holds a run back', async () => {
     if (!HAS.cursor) throw new Error('cursor-agent is not in PATH')
     const u = await registry.getPlugin('cursor').usage(pluginCtx('cursor'))
-    if (!u || !Number.isFinite(Number(u.pct))) {
-      throw new Error(`cursor reported no usage (${JSON.stringify(u)}) — no token, no answer or no included amount all mean "no signal", and the gate then stays open`)
+    if (!Number.isFinite(u?.auto_pct) || !Number.isFinite(u?.api_pct)) {
+      throw new Error(`cursor reported no pools (${JSON.stringify(u)})`)
     }
-    const pct = Number(u.pct)
-    console.log(`     cursor period usage: ${pct}%`)
-    dbmod.setSetting('cursor_gate_on', '1')
-    dbmod.setSetting('cursor_gate_pct', String(Math.min(100, Math.ceil(pct) + 5)))
-    equal(await budgetGate('cursor', MODELS['agent:cursor'], null), null, 'open below the threshold')
-    dbmod.setSetting('cursor_gate_pct', String(Math.max(0, Math.floor(pct) - 1)))
-    const g = await budgetGate('cursor', MODELS['agent:cursor'], null)
-    isTrue(g && g.reason, `blocked above it (${JSON.stringify(g)})`)
-    dbmod.setSetting('cursor_gate_pct', '95')
+    console.log(`     cursor: Auto ${u.auto_pct}%, API ${u.api_pct}%, credit used ${u.credit_pct ?? '-'}%`)
+    equal(await budgetGate('cursor', MODELS['agent:cursor'], null), null, 'never gated')
   })
 
   await check('a gate that really blocks really defers a run, end to end through the hub', async () => {
