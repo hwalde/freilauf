@@ -52,7 +52,8 @@ a day on which nothing was released.
 - **A Cursor run that hits its usage limit is reported.** It used to stand at
   Cursor's "You've hit your usage limit" dialog as "running", with nothing said.
   It now gets a red "Credits/billing" incident that quotes the dialog, reset date
-  included, and you are notified after the usual grace period. The same goes for a
+  included, and you are notified after the usual grace period. That includes a run that
+  counts as finished but whose work is not merged yet, or that has a follow-up open. The same goes for a
   Cursor run that stands at the sign-in screen: it is reported, and resumed or
   ended by itself once you have logged in again, as Claude runs already are.
 - **The daily digest no longer reports problems that are over.** A supervisor's

@@ -46,6 +46,12 @@ export const limitScreen = withSidebar([REFUSED_SUBAGENT, '', ...LIMIT_DIALOG, '
 export const workingScreen = withSidebar([REFUSED_SUBAGENT, '     ◈ Read notes/limit-dialog.txt', ...LIMIT_DIALOG,
   ...INPUT_BOX])
 
+/** The dialog in a narrow window: the text and the line of key hints wrap. */
+export const narrowLimitScreen = [REFUSED_SUBAGENT.slice(0, 60), '', '  ┃', "  ┃  You've hit your usage limit", '  ┃',
+  '  ┃  Switch to a different model or set a Spend Limit to', '  ┃  continue with Gemini. Your usage limits will reset when',
+  '  ┃  your monthly cycle ends on 1/14/2027.', '  ┃', ...LIMIT_DIALOG.slice(5, 9).map(z => z.slice(0, 60)), '  ┃',
+  '  ┃  ↑/↓ navigate · y copy', '  ┃  Enter:submit', '  ┃', '', '  Tab:next answer  │  Esc:scrollback', '  Shift+x:dismiss', '']
+
 /** The same text above a question the agent itself asks: another dialog's footer. */
 export const questionScreen = withSidebar([...LIMIT_DIALOG.slice(0, -2), '', '  ┃', '  ┃  Which file first?', '  ┃',
   '  ┃  ↑/↓ navigate · y copy', '  ┃', '', '  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss', ''])

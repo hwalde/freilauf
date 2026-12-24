@@ -85,7 +85,7 @@ counting as open:
 
 | situation | closes? |
 |---|---|
-| the run reached `done` | yes, all of its incidents (except `merge_blocked`) |
+| the run reached `done` | yes, all of its incidents (except `merge_blocked`, and a `screen` incident while the run's work is unmerged or a follow-up is open) |
 | red, run still going | only on **positive evidence**: measurable work after the last occurrence and 10 minutes without recurrence. Silence proves nothing — a genuinely blocked agent is silent too |
 | yellow, run still going | 30 minutes without recurrence |
 | red on a `failed`/`aborted` run | **no** — that is why the run did not come through |
@@ -94,7 +94,8 @@ counting as open:
 | `tmux_gone` / `tmux_unreachable` | never by time: tmux answering again does not undo the sessions that died |
 
 Resolving by hand (`POST /api/incidents/<id>/resolve`) only silences it. A
-recurrence **reopens** it and notifies again — the auto-alarm principle.
+recurrence **reopens** it and notifies again — the auto-alarm principle. A dialog
+that simply goes on standing (`quelle` = `screen`) is no recurrence.
 
 ---
 

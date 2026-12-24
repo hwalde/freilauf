@@ -1545,6 +1545,17 @@ try {
     await watcherTick()
     equal(vorfaelle(id)[0].geloest_am, null, 'a new stop reopens it')
   })
+  await check('a finished cursor run at the dialog: reported while its work is open, settled with it', async () => {
+    const id = await cursorShows(limitScreen)
+    db.prepare(`UPDATE runs SET status='done', ended_at=datetime('now'), merge_status='blocked_dirty' WHERE id=?`).run(id)
+    await watcherTick()
+    equal(vorfaelle(id).map(x => `${x.typ} ${x.schwere} ${x.geloest_am}`).join(), 'billing_error rot null', 'one open incident')
+    await watcherTick()
+    equal(`${vorfaelle(id)[0].geloest_am} ${vorfaelle(id)[0].anzahl}`, 'null 1', 'which stays, and stays one')
+    db.prepare(`UPDATE runs SET merge_status='merged' WHERE id=?`).run(id)
+    await watcherTick()
+    isTrue(!!vorfaelle(id)[0].geloest_am, 'merged: nobody waits for this agent any more')
+  })
   await check('cursor at its sign-in screen: a red login incident', async () => {
     const id = await cursorShows(signInScreen)
     await watcherTick()
@@ -1561,7 +1572,10 @@ try {
     try { await recoverLogins() } finally { rmSync(auth, { force: true }) }
     const r = lauf(id)
     if (r.tmux_session) sessions.add(r.tmux_session)
-    isTrue(ereignisse(id).includes('login_resume'), 'resumed')
+    isTrue(ereignisse(id).includes('login_resume'), 'a resume was tried')
+    isFalse(ereignisse(id).includes('resume_refused'), 'and not refused')
+    equal(r.status, 'running', 'the run goes on')
+    equal(ereignisse(id).filter(k => k === 'tmux_started').length, 2, 'in a new session')
     isTrue(!!vorfaelle(id)[0].geloest_am, 'and the incident is settled')
   })
   await check('a working cursor agent with the text of the limit dialog on its screen: no incident', async () => {

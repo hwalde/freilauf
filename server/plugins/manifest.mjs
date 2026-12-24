@@ -243,8 +243,8 @@ export function validateDescriptor(desc, kind) {
     }
     if (desc.screens !== undefined && !(Array.isArray(desc.screens) && desc.screens.every(s => typeof s?.typ === 'string'
       && Array.isArray(s.lines) && s.lines.length > 0 && s.lines.every(re => re instanceof RegExp)
-      && (s.frame === undefined || s.frame instanceof RegExp)))) {
-      problems.push('coding agent: "screens" must be an array of { typ, lines: [RegExp, …], frame?: RegExp }')
+      && [s.frame, s.without].every(re => re === undefined || re instanceof RegExp)))) {
+      problems.push('coding agent: "screens" must be an array of { typ, lines: [RegExp, …], frame?: RegExp, without?: RegExp }')
     }
     for (const fn of ['modelArgs', 'effortOptions', 'usage', 'pulseId']) {
       if (typeof desc[fn] !== 'function') problems.push(`coding agent: "${fn}" must be a function`)

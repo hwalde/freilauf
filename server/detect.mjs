@@ -4,8 +4,8 @@
 //
 // Why this is needed at all: on a rate limit or provider outage the agent
 // itself can no longer report — without an API there is no tool call, so no
-// fl-report. The platform has to see it from the outside. There are three
-// sources, in this order of reliability:
+// fl-report. The platform has to see it from the outside. There are four
+// sources, the first two unambiguous, the log only a suspicion:
 //
 //   hook        claude 'StopFailure' (delivers a fixed error enum), opencode
 //               plugin 'session.error'. hermes has NO hook for API errors —
@@ -281,11 +281,10 @@ const SCREENS = Object.fromEntries(
 export function hasScreens(harness) { return (SCREENS[harness] ?? []).length > 0 }
 
 /**
- * How far above the last drawn row a dialog's footer may stand. cursor's limit
- * dialog has three rows below it, four with the sidebar; its working screen ends in
- * an input box that keeps whatever an agent prints one row further away than that.
+ * How far above the last drawn row a dialog's footer may stand: cursor has four rows
+ * there with its sidebar, and a narrow terminal wraps its line of key hints.
  */
-const SCREEN_FOOT_ROWS = 4
+const SCREEN_FOOT_ROWS = 8
 
 /**
  * Is the CLI standing at one of its own dialogs? `screen` is the RENDERED pane
@@ -293,15 +292,16 @@ const SCREEN_FOOT_ROWS = 4
  * changed, so the recording holds "You'v", "hit your u", "age limit" in pieces.
  *
  * Every pattern of a declaration has to match, in order, on rows of its own, and
- * the last one at the bottom edge. That edge is what tells a dialog from its text:
- * an agent that reads or writes the same words has its input box below them.
+ * the last one near the bottom edge with nothing that matches `without` below it.
+ * That is the CLI's input box, and it is what tells a dialog from its text: an agent
+ * that reads or writes the same words has the box below them.
  * `frame` has to match on every row from the first to the last, so a quoted dialog
  * and the footer of a different one below it do not add up to a hit.
  * Returns { typ, zeile } or null.
  */
 export function scanScreen(harness, screen) {
   const rows = terminalText(screen).trimEnd().split('\n')
-  for (const { typ, lines, frame } of SCREENS[harness] ?? []) {
+  for (const { typ, lines, frame, without } of SCREENS[harness] ?? []) {
     let from = rows.length - 1
     let to = Math.max(0, rows.length - 1 - SCREEN_FOOT_ROWS)
     const found = []
@@ -315,6 +315,7 @@ export function scanScreen(harness, screen) {
     }
     if (found.length !== lines.length) continue
     if (frame && !rows.slice(found[0], found.at(-1) + 1).every(z => frame.test(z))) continue
+    if (without && rows.slice(found.at(-1) + 1).some(z => without.test(z))) continue
     // The evidence: header and explanation, without the frame and what is left of it.
     const text = rows.slice(found[0], found[1] ?? found[0] + 1)
       .map(z => z.replace(/^.*[│┃]/, '').trim()).filter(Boolean).join(' ')
@@ -327,14 +328,15 @@ export function scanScreen(harness, screen) {
  * A dialog stands there on every pass; when is it an occurrence? `last` is the
  * run's newest incident of this type. Once per standing: again only when the agent
  * worked in between. One a person resolved stays resolved until then, or closing
- * it would be undone 30 seconds later.
+ * it would be undone 30 seconds later. `wasGone`: an earlier pass saw the pane without
+ * the dialog, so it is a new refusal, which no transcript records.
  */
-export function screenIsNews(last, lastActivityMs) {
+export function screenIsNews(last, lastActivityMs, wasGone = false) {
   if (!last) return true
   if (last.geloest_am == null) {
     return last.schwere !== 'rot' || agentCopedAfter(lastActivityMs, parseDbUtc(last.zuletzt_gesehen))
   }
-  return last.geloest_von !== 'web' || agentCopedAfter(lastActivityMs, parseDbUtc(last.geloest_am))
+  return wasGone || last.geloest_von !== 'web' || agentCopedAfter(lastActivityMs, parseDbUtc(last.geloest_am))
 }
 
 /**
@@ -375,15 +377,15 @@ export function transcriptErrors(jsonlText) {
  * that veto the repetition path fired on an agent that merely scrolled through a
  * file: five hits in two minutes, red, while the run was working normally.
  *
- * This costs nothing where it matters: the two harnesses for which the log is
- * the ONLY source (cursor, hermes) have no activity measurement at all, so the
- * veto never applies to them. The two it does apply to (claude, opencode) each
- * have a hook and a transcript/plugin channel that reports a real API error
- * red immediately and independently of the log.
+ * This costs nothing where it matters: hermes, for which the log is
+ * the ONLY source, has no activity measurement at all, so the veto never applies to
+ * it. The three it does apply to each have a channel that reports a real API error
+ * red immediately and independently of the log: claude and opencode a hook and a
+ * transcript or store, cursor its screen.
  *
  * 'lastActivityMs === null' means UNKNOWN, not silent — and unknown never
- * escalates by silence. measureActivity() returns nothing for cursor and hermes,
- * so treating null as silence turned EVERY yellow log hit on those two into a
+ * escalates by silence. measureActivity() returns nothing for hermes,
+ * so treating null as silence turned EVERY yellow log hit there into a
  * red alarm exactly stilleMs after it — while the agent was working. Repetition
  * and the check LLM stay as escalation paths there.
  */

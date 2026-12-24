@@ -702,10 +702,13 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
 - A full-screen TUI prints no lines, so the recording's scan is blind to it: a CLI
   whose blocking dialogs reach no hook, transcript or store declares them as
   `screens`, and the watcher reads the rendered pane. A dialog counts only as a
-  whole and at the bottom edge, where a working agent has its input box; its text
-  alone never opens an incident. It is red at once, one occurrence per standing
+  whole, near the bottom edge and with no input box below it, so its text on a
+  working agent's screen is no hit. It is red at once, one occurrence per standing
   (`screenIsNews()`), and one resolved by hand stays resolved until the agent has
-  worked again.
+  worked again or the dialog was gone in between.
+- That holds for a finished run too while its agent still owes work
+  (`finishedButOwesWork()`): `done` closes such an incident only once the work is
+  merged, the follow-up has ended or the session is closed.
 - cursor's usage limit is `billing_error`: it lasts until the billing cycle ends and
   only a person can lift it earlier. Nothing retries it, and no gate holds cursor
   runs back.

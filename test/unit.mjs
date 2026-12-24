@@ -2524,7 +2524,7 @@ try {
 
   await check("cursor's dialogs are read off the screen, because the recording has no line to scan", async () => {
     const { scanScreen, screenIsNews, hasScreens } = await import('../server/detect.mjs')
-    const { limitScreen, workingScreen, questionScreen, signInScreen, paint } = await import('./cursor-screens.mjs')
+    const { limitScreen, narrowLimitScreen, workingScreen, questionScreen, signInScreen, paint } = await import('./cursor-screens.mjs')
     const raw = paint(limitScreen)
     isFalse(raw.includes('\n'), 'the stream has no line break')
     const log = scanNewBytes('cursor', raw, 0)
@@ -2536,6 +2536,7 @@ try {
       + 'Your usage limits will reset when your monthly cycle ends on 1/14/2027.', 'the evidence is what the dialog says')
     const bare = limitScreen.map(z => z.slice(z.indexOf('│') + 1))
     equal(scanScreen('cursor', bare.join('\n'))?.typ, 'billing_error', 'without the sidebar')
+    contains(scanScreen('cursor', narrowLimitScreen.join('\n'))?.zeile ?? '', 'ends on 1/14/2027', 'wrapped in a narrow window')
     equal(scanScreen('cursor', signInScreen.join('\n'))?.typ, 'auth_error', 'the sign-in screen')
 
     equal(scanScreen('cursor', workingScreen.join('\n')), null, 'an agent that has the same text above its input box')
@@ -2556,6 +2557,7 @@ try {
     const closed = { ...open, geloest_am: '2026-12-24 20:30:00', geloest_von: 'web' }
     isFalse(screenIsNews(closed, at), 'resolved by hand stays resolved')
     isTrue(screenIsNews(closed, at + 3600_000), 'until the agent worked again')
+    isTrue(screenIsNews(closed, at, true), 'or the dialog was gone in between')
     isTrue(screenIsNews({ ...closed, geloest_von: 'login_restored' }, at), 'a resumed run that stops at once')
   })
 
@@ -2563,6 +2565,19 @@ try {
     const line = `Session error: Rate limited: "You've hit your usage limit for Opus: Switch to a different model or set a Spend Limit to continue"`
     equal(scanLines('cursor', [line])[0]?.typ, 'billing_error', 'log line')
     equal(typeFromText(line), 'billing_error', 'free text')
+    equal(scanLines('cursor', ["You've hit your usage limit"])[0]?.typ, 'billing_error', 'the sentence by itself')
+    equal(scanLines('cursor', ["the docs say You've hit your usage limit when it is empty"]).length, 0, 'not in the middle of prose')
+  })
+
+  await check('a finished run whose agent still owes work', async () => {
+    const { finishedButOwesWork } = await import('../server/run-state.mjs')
+    isTrue(finishedButOwesWork({ status: 'done', merge_status: null }, 'hub'), 'the gate gave up, nothing merged yet')
+    isTrue(finishedButOwesWork({ status: 'done', merge_status: 'blocked_dirty' }, 'hub'), 'a blocked merge')
+    isTrue(finishedButOwesWork({ status: 'failed', followup_since: '2026-12-24 20:00:00' }, 'off'), 'a follow-up')
+    isFalse(finishedButOwesWork({ status: 'done', merge_status: 'merged' }, 'hub'), 'merged')
+    isFalse(finishedButOwesWork({ status: 'done', merge_status: null }, 'off'), 'a repo Freilauf does not merge')
+    isFalse(finishedButOwesWork({ status: 'aborted', merge_status: null }, 'hub'), 'aborted')
+    isFalse(finishedButOwesWork({ status: 'running' }, 'hub'), 'not finished')
     equal(scanLines('cursor', ['Error: 429 Too Many Requests'])[0]?.typ, 'rate_limit', 'a short rate limit stays one')
   })
 

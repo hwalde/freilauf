@@ -422,7 +422,7 @@ const plugin = {
   // comes right at start and is a safe hit.
   logPatterns: [
     // First: a subagent's refusal says "Rate limited: "You've hit your usage limit …".
-    { typ: 'billing_error', re: /\bhit your usage limit\b/i },
+    { typ: 'billing_error', re: /(^\W*|rate limited:\W*)You['’]ve hit your usage limit\b/i },
     { typ: 'rate_limit', re: /rate.?limit|\b429\b|too many requests|usage limit reached|out of (requests|credits)/i },
     { typ: 'auth_error', re: /\b(401|403)\b|not (logged in|authenticated)|unauthori[sz]ed|please run .?cursor-agent login|choose a sign-in method|invalid api key/i },
     { typ: 'billing_error', re: /\b402\b|insufficient (credits|funds)|billing|subscription (expired|required)|hard limit/i },
@@ -439,12 +439,12 @@ const plugin = {
    * plan, another model) is a person's decision. Waiting and retrying are not.
    */
   screens: [
-    { typ: 'billing_error', frame: /┃/, lines: [
+    { typ: 'billing_error', frame: /┃/, without: /[╭╰]─/, lines: [
       /┃\s+You['’]ve hit your usage limit\b/i,
       /┃\s+1 \(.\) \S/,
       /┃\s+↑\/↓ navigate/,
     ] },
-    { typ: 'auth_error', lines: [/^\s+Choose a sign-in method\s*$/i, /^\s+(▶ )?Sign in with /i, /^\s*Select ↑\/↓/] },
+    { typ: 'auth_error', without: /[╭╰]─/, lines: [/^\s+Choose a sign-in method\s*$/i, /^\s+(▶ )?Sign in with /i, /^\s*Select ↑\/↓/] },
   ],
 
   /**
