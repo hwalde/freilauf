@@ -1552,7 +1552,11 @@ try {
     equal(vorfaelle(id).map(x => `${x.typ} ${x.schwere} ${x.geloest_am}`).join(), 'billing_error rot null', 'one open incident')
     await watcherTick()
     equal(`${vorfaelle(id)[0].geloest_am} ${vorfaelle(id)[0].anzahl}`, 'null 1', 'which stays, and stays one')
-    db.prepare(`UPDATE runs SET merge_status='merged' WHERE id=?`).run(id)
+    // The merge check that keeps failing after the gate's time is up.
+    db.prepare(`UPDATE runs SET merge_status='merging', finish_state='check_failed', finish_started_at=datetime('now') WHERE id=?`).run(id)
+    await watcherTick()
+    equal(vorfaelle(id)[0].geloest_am, null, 'open in this state too')
+    db.prepare(`UPDATE runs SET merge_status='merged', finish_state=NULL WHERE id=?`).run(id)
     await watcherTick()
     isTrue(!!vorfaelle(id)[0].geloest_am, 'merged: nobody waits for this agent any more')
   })

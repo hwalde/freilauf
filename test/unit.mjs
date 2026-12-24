@@ -2565,6 +2565,7 @@ try {
     const line = `Session error: Rate limited: "You've hit your usage limit for Opus: Switch to a different model or set a Spend Limit to continue"`
     equal(scanLines('cursor', [line])[0]?.typ, 'billing_error', 'log line')
     equal(typeFromText(line), 'billing_error', 'free text')
+    equal(scanLines('cursor', ['Error: 429 Too Many Requests'])[0]?.typ, 'rate_limit', 'a short rate limit stays one')
     equal(scanLines('cursor', ["You've hit your usage limit"])[0]?.typ, 'billing_error', 'the sentence by itself')
     equal(scanLines('cursor', ["the docs say You've hit your usage limit when it is empty"]).length, 0, 'not in the middle of prose')
   })
@@ -2573,12 +2574,13 @@ try {
     const { finishedButOwesWork } = await import('../server/run-state.mjs')
     isTrue(finishedButOwesWork({ status: 'done', merge_status: null }, 'hub'), 'the gate gave up, nothing merged yet')
     isTrue(finishedButOwesWork({ status: 'done', merge_status: 'blocked_dirty' }, 'hub'), 'a blocked merge')
+    isTrue(finishedButOwesWork({ status: 'done', merge_status: 'merging', finish_state: 'check_failed' }, 'hub'), 'the merge check keeps failing')
+    isTrue(finishedButOwesWork({ status: 'done', merge_status: 'merging' }, 'hub'), 'queued again')
     isTrue(finishedButOwesWork({ status: 'failed', followup_since: '2026-12-24 20:00:00' }, 'off'), 'a follow-up')
     isFalse(finishedButOwesWork({ status: 'done', merge_status: 'merged' }, 'hub'), 'merged')
     isFalse(finishedButOwesWork({ status: 'done', merge_status: null }, 'off'), 'a repo Freilauf does not merge')
     isFalse(finishedButOwesWork({ status: 'aborted', merge_status: null }, 'hub'), 'aborted')
     isFalse(finishedButOwesWork({ status: 'running' }, 'hub'), 'not finished')
-    equal(scanLines('cursor', ['Error: 429 Too Many Requests'])[0]?.typ, 'rate_limit', 'a short rate limit stays one')
   })
 
   await check('offset scan: without a newline nothing moves', () => {

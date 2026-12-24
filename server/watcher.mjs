@@ -920,7 +920,7 @@ async function cursorTurnEndDetected(run) {
  */
 async function assessIncidents() {
   const rows = db.prepare(`SELECT i.*, r.last_activity_at, r.status AS run_status, r.followup_since, r.followup_open,
-      r.merge_status, r.tmux_closed_at, p.merge_mode AS repo_merge_mode FROM incidents i
+      r.finish_state, r.merge_status, r.tmux_closed_at, p.merge_mode AS repo_merge_mode FROM incidents i
     LEFT JOIN runs r ON r.id = i.run_id LEFT JOIN repos p ON p.id = r.repo_id
     WHERE i.geloest_am IS NULL`).all()
   const jetzt = Date.now()
