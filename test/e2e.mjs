@@ -7297,7 +7297,9 @@ echo "SCHWARM_DROSSEL result=OK gleichzeitig=$3"
     await end(TASK)
     await g(l.wt, 'add', '-A')
     await g(l.wt, '-c', 'user.email=e2e@test.local', '-c', 'user.name=E2E', 'commit', '-qm', 'E2E: in the gate')
-    await integrate.integrateTick(Date.now() + 60 * 60_000)
+    // This run's own clock, not the loop's: another run of this group stands in the gate too.
+    db.prepare(`UPDATE runs SET finish_started_at=datetime('now','-1 hour') WHERE id=?`).run(l.id)
+    await integrate.integrateTick(Date.now() + 60_000)
     equal(lauf(l.id).status, 'running', 'clean, long past the deadline, and still not merged')
     equal(lauf(l.id).merge_status, null, 'nor handed to anybody')
     await end([])
