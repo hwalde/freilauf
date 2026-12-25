@@ -281,6 +281,9 @@ const plugin = {
    */
   hookFiles({ flReport }) {
     const cmd = (...args) => `${flReport} ${args.join(' ')}`
+    // Grok kills a hook after 5 s; fl-report may wait 10 s for the hub before it
+    // falls back to the inbox, and a lost `_task_end` closes the run too early.
+    const native = (...args) => [{ type: 'command', command: cmd(...args), timeout: 30 }]
     return [{
       path: '.cursor/hooks.json',
       content: JSON.stringify({
@@ -295,10 +298,10 @@ const plugin = {
       path: '.grok/hooks/freilauf.json',
       ignored: true,
       content: JSON.stringify({ hooks: {
-        Stop: [{ hooks: [{ type: 'command', command: cmd('_turn_end') }] }],
+        Stop: [{ hooks: native('_turn_end') }],
         Notification: [
-          { matcher: 'task_complete', hooks: [{ type: 'command', command: cmd('_task_end') }] },
-          { matcher: 'idle_prompt', hooks: [{ type: 'command', command: cmd('_settled') }] },
+          { matcher: 'task_complete', hooks: native('_task_end') },
+          { matcher: 'idle_prompt', hooks: native('_settled') },
         ],
       } }, null, 2) + '\n',
     }, {

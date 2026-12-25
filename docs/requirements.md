@@ -556,8 +556,12 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
 - A task that ended DURING the turn (`_task_end`) holds the run as well, until the
   next turn end or, where the agent had read the result already, `_settled`; one
   that ended while the agent sat idle behind it does not, because the turn that
-  just ended was the one it was woken for. Known gap: a monitor that ends during a
-  turn one of its own events started reads as the latter.
+  just ended was the one it was woken for. Known gaps, each closing the run one
+  turn early: a background subagent that ends during a turn (Grok announces it
+  only through `SubagentStop`, which foreground subagents fire too); a monitor
+  that ends during a turn one of its own events started; and, where the repository
+  brings its own `.cursor/hooks.json` and no prompt hook is installed, a command
+  that ends while the agent answers a typed line.
 - Whether a turn end opened the gate is `runs.gate_by_turn_end`, written with
   every `done`, never read out of the report's text.
 - Such a wait (`runs.background_wait`) never ends a run by the clock, because

@@ -204,7 +204,8 @@ change are in `AGENTS.md`.
   agent once after it (two such tasks: one turn), unless the agent collected the
   result in that turn (`AwaitShell`). Grok's own `Notification` hook tells:
   `task_complete` the moment a task ends, `idle_prompt` 60 s after the last turn,
-  that one also while a background command still runs.
+  that one also while a background command still runs. A background subagent that
+  ends during a turn wakes the agent as well, but fires `SubagentStop` only.
 - Grok Build writes a turn into the transcript when the turn ends, not while it
   runs: the file's mtime is the last turn's end, and a long turn looks silent.
 - A line typed while a background command runs does not stop the command; the agent

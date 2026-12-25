@@ -25,6 +25,7 @@
 #   fl-report _api_error [error] ["text"]         Rate-limit/provider error (from hooks);
 #                                                  without arguments: Claude hook JSON on stdin
 #   fl-report _turn_end|_exit|_rate_limit|_idle|_pane_died [exit]   internal hooks
+#   fl-report _task_end | _settled                 a background task ended / the session is idle
 #   fl-report _working [prompt|tool] | _waiting    the agent's attention (from hooks):
 #                                                  it started processing input / its
 #                                                  turn is over and it waits for a human.
@@ -41,7 +42,7 @@
 set -euo pipefail
 
 usage() {
-    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 [[ $# -ge 1 ]] || { usage >&2; exit 2; }

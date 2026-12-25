@@ -1770,6 +1770,9 @@ try {
       'task_complete:/bin/fl-report _task_end,idle_prompt:/bin/fl-report _settled', 'one kind each')
     equal(grok.hooks.Stop[0].hooks[0].command, JSON.parse(files['.cursor/hooks.json'].content).hooks.stop[0].command, 'word for word')
     equal(grok.hooks.Stop[0].hooks[0].type, 'command', 'its type')
+    for (const h of [...grok.hooks.Stop, ...grok.hooks.Notification].flatMap(g => g.hooks)) {
+      isTrue(h.timeout > 10, 'outlasts the 10 s fl-report waits for the hub before it writes to the inbox')
+    }
   })
 
   await check('cursor: what still runs at a turn end, and which stop is none', () => {
