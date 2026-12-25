@@ -25,6 +25,22 @@ a day on which nothing was released.
 
 ### Fixed
 
+- **A cursor run is no longer closed while its agent waits for its own background
+  command.** An agent that starts its tests in the background and ends its turn is
+  woken when they are over; Freilauf took the first turn end for the end of the run
+  and could merge half the work. The run now stays open until a turn ends with
+  nothing left running. A run that is really finished closes as fast as before.
+  If a command never ends (a dev server), Freilauf asks the agent after ten quiet
+  minutes to stop it and report; the message about an exceeded duration names the
+  command. If the command ends while the agent is still busy with something else,
+  the run also waits for the turn in which the agent reads the result; when it had
+  read it already and does not report, closing takes about a minute.
+  This needs the current CLI (Grok Build): sandboxed cursor runs use an
+  older one that does not say what is still running. Sessions started before the
+  update keep the old behaviour.
+- A cursor session that is shut down in the middle of its work does not count as
+  finished, and runs in a repository with its own `.cursor/hooks.json` are closed at
+  the end of the turn too.
 - **A merge check that stays red no longer runs in circles.** When a run's time to
   fix it was over and its branch had no conflict, Freilauf repeated the merge and the
   whole check every few seconds, without end and without telling you (375 times in 71

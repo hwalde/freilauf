@@ -320,12 +320,12 @@ export function launchable(harness) {
 }
 
 /**
- * Hook files a harness needs inside its workspace (cursor: `.cursor/hooks.json`,
- * the only way it reports the end of a turn). Written before the start and never
+ * Hook files a harness needs inside its workspace (cursor: `.cursor/hooks.json`
+ * and `.grok/hooks/freilauf.json`, the way it reports the end of a turn). Written before the start and never
  * over an existing file: a repository may bring its own hooks, and overwriting
- * them would be the hub silently disabling somebody else's tooling. The run then
- * loses the hook channel but not the end detection — the cursor transcript
- * (server/cursor-transcript.mjs) reports it too.
+ * them would be the hub silently disabling somebody else's tooling. A cursor run
+ * then loses the prompt hook, not the end detection: the other file reports it,
+ * and before Grok Build the transcript did (server/cursor-transcript.mjs).
  *
  * Returns the paths actually written, relative to the workdir.
  */
@@ -354,8 +354,12 @@ export function harnessOwnedPaths(harness) {
   // has no such directory, and naming a path that is not there costs nothing —
   // whereas a task file the finish gate counted as the agent's own work would
   // hold every offloaded run at "commit your changes first".
+  //
+  // An `ignored` file sits next to a `.gitignore` of the hub's and is named in
+  // full: git never lists its directory because of it, and the rest of that
+  // directory (a repo's own `.grok/`) is the agent's work.
   return [TASK_DIR, ...(getHarness(harness)?.hookFiles?.({ flReport: 'x' }) ?? [])
-    .map(d => String(d.path).split('/')[0])]
+    .map(d => (d.ignored ? String(d.path) : String(d.path).split('/')[0]))]
 }
 
 /**
@@ -1218,7 +1222,7 @@ export async function resumeRun(runId, { reason = 'session_lost', text = null, a
   // went with it, and the watcher's pending-goal pass delivers it again.
   // …and so does the agent's attention: 'waiting' described a process that is gone.
   db.prepare(`UPDATE runs SET tmux_session=NULL, tmux_closed_at=NULL, resume_pending=1, goal_sent_at=NULL,
-              agent_state=NULL, agent_state_at=NULL, session_alive_at=NULL,
+              agent_state=NULL, agent_state_at=NULL, background_wait=NULL, background_ended=0, session_alive_at=NULL,
               started_at=datetime(started_at, '+' || ? || ' seconds'),
               followup_since=CASE WHEN followup_since IS NULL THEN NULL
                                   ELSE datetime(followup_since, '+' || ? || ' seconds') END,

@@ -79,7 +79,7 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
   `harnessOwnedPaths()` for every harness) and the CLI gets the framing plus
   the file name.
 - Every hook file the hub writes into a worktree (`.cursor/hooks.json`,
-  `.freilauf/`) is in `harnessOwnedPaths()` so the finish gate does not read
+  `.grok/hooks/freilauf.json`, `.freilauf/`) is in `harnessOwnedPaths()` so the finish gate does not read
   it as uncommitted work; an existing `.cursor/hooks.json` is never
   overwritten.
 - opencode's `external_directory` allows are written for the run directory
@@ -548,6 +548,29 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
   the agent's report; where a turn end opened the gate they are added.
 - A hook that fired for a subagent (the plugin's `subagentHook`) is dropped
   whole; read as the run's, it merges work the agent is still doing.
+- A turn end that leaves background work of the agent's own running (the plugin's
+  `pendingWork`) closes no run and takes up no follow-up; the next turn end
+  without any does. `null` from `pendingWork` is no turn end and is dropped.
+  The same in the finish gate where a turn end opened it (no check, no deadline
+  meanwhile); an agent that reported there is merged whatever still runs.
+- A task that ended DURING the turn (`_task_end`) holds the run as well, until the
+  next turn end or, where the agent had read the result already, `_settled`; one
+  that ended while the agent sat idle behind it does not, because the turn that
+  just ended was the one it was woken for. Known gaps, each closing the run one
+  turn early: a background subagent that ends during a turn (Grok announces it
+  only through `SubagentStop`, which foreground subagents fire too); a monitor
+  that ends during a turn one of its own events started; and, where the repository
+  brings its own `.cursor/hooks.json` and no prompt hook is installed, a command
+  that ends while the agent answers a typed line.
+- Whether a turn end opened the gate is `runs.gate_by_turn_end`, written with
+  every `done`, never read out of the report's text.
+- Such a wait (`runs.background_wait`) never ends a run by the clock, because
+  the hub cannot tell a test run from a dev server: after ten silent minutes
+  the agent is asked, once per set of tasks (not while an incident is open), and
+  the overrun alarm reaches the operator or the supervisor. The agent's own
+  report ends the wait, whatever still runs. A held follow-up has an open
+  commission, so that its alarm has a clock. A follow-up without new commits is
+  not held: there is nothing to merge, and a server the operator asked for stays.
 - A report from a finished run is a follow-up: same command, appended to
   `report_md` and kept in `followup_md`, same finish gate with
   `finish_started_at` reset, `followup_open` tells the integrator's three ends
@@ -762,7 +785,7 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
   newest parentless session of the worktree created with the run,
   descendants via `parent_id`, timestamp from session/message/part).
 - cursor's end is detected by the `stop` hook and the transcript's
-  `turn_ended`; the transcript is its activity source.
+  `turn_ended` (which closes nothing during a `background_wait`); the transcript is its activity source.
 - The `_pane_died` format is `|`-separated, `exitStatus()` compares before
   converting, and a missing exit code is never read as 0.
 - `pushOperatorBase()` runs for inactive repos too.

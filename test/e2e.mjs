@@ -904,6 +904,137 @@ try {
     equal(kinds.filter(k => k === 'done').length, 1, 'the run was closed exactly once')
     equal(kinds.filter(k => k === 'turn_end_finished').length, 1, 'only the channel that got there first closes it')
   })
+  // Payloads as Grok Build 2.0.25 sent them (shortened).
+  const grokStop = (runId, backgroundTasks, extra = {}) => new Promise((resolve) => {
+    const p = execFile(FL_REPORT_REPO, ['_turn_end'], { env: { ...process.env, FL_RUN_ID: runId, FL_HUB_URL: BASE } },
+      (err) => resolve(!err))
+    p.stdin.end(JSON.stringify({ hookEventName: 'stop', hook_event_name: 'Stop', session_id: 'root',
+      transcript_path: '/h/.grok/agent-host/projects/p/agent-transcripts/root/root.jsonl',
+      reason: 'end_turn', ...(backgroundTasks ? { backgroundTasks, sessionCrons: [] } : {}), ...extra }))
+  })
+  const TESTS = { id: '587698', type: 'shell', status: 'running', description: 'Run the test suite' }
+  const SERVER = { id: '585973', type: 'shell', status: 'running', description: 'Start HTTP server' }
+  const wait = (id) => JSON.parse(lauf(id).background_wait ?? 'null')
+  const count = (id, kind) => ereignisse(id).filter(k => k === kind).length
+
+  await check('a turn end with a background command still running does not close the run; the next one does', async () => {
+    const id = await cursorRun('E2E-cursor-background')
+    isTrue(await grokStop(id, [TESTS]), 'the hook is accepted')
+    equal(lauf(id).status, 'running', 'still running')
+    equal(lauf(id).finish_state, null, 'the gate was not entered')
+    equal(wait(id).tasks[0].label, 'Run the test suite', 'what it waits for is on record')
+    equal(lauf(id).agent_state, 'working', 'it does not call for a human')
+    writeTranscript(id, TURN_END)
+    await watcherTick()
+    equal(lauf(id).status, 'running', 'nor does the transcript close it meanwhile')
+    isTrue(await grokStop(id, []), 'woken, and done')
+    equal(lauf(id).status, 'done', 'closed at once')
+    equal(wait(id), null, 'nothing is waited for any more')
+  })
+  // Order of the hooks as measured with Grok Build 2.0.25 for each case.
+  await check('a command that ended during the turn holds the run for the turn the agent is woken for', async () => {
+    const id = await cursorRun('E2E-cursor-ended-in-turn')
+    await flReport(id, ['_task_end'])
+    await flReport(id, ['_task_end'])
+    await grokStop(id, [])
+    equal(lauf(id).status, 'running', 'the agent has not read the results yet')
+    contains(wait(id).tasks[0].label, 'has not read yet', 'and the alarm could say so')
+    await grokStop(id, [])
+    equal(lauf(id).status, 'done', 'both read in one turn')
+  })
+  await check('a result the agent collected itself wakes nobody: the idle notification closes the run', async () => {
+    const id = await cursorRun('E2E-cursor-collected')
+    await flReport(id, ['_task_end'])
+    await grokStop(id, [])
+    equal(lauf(id).status, 'running', 'held')
+    await flReport(id, ['_settled'])
+    equal(lauf(id).status, 'done', 'closed when the session settled')
+  })
+  await check('a command that ended while the agent sat behind it: the woken turn closes the run at once', async () => {
+    const id = await cursorRun('E2E-cursor-woken')
+    await grokStop(id, [TESTS])
+    await flReport(id, ['_settled'])
+    equal(lauf(id).status, 'running', 'idle, but the command still runs')
+    await flReport(id, ['_task_end'])
+    await grokStop(id, [])
+    equal(lauf(id).status, 'done', 'closed')
+  })
+  await check('…but not when a line kept the agent busy at that moment', async () => {
+    const id = await cursorRun('E2E-cursor-busy')
+    await grokStop(id, [TESTS])
+    await flReport(id, ['_working', 'prompt'])
+    await flReport(id, ['_task_end'])
+    await grokStop(id, [])
+    equal(lauf(id).status, 'running', 'the result is still to be read')
+    await grokStop(id, [])
+    equal(lauf(id).status, 'done', 'read')
+  })
+  await check('the session shutting down is not a turn end', async () => {
+    const id = await cursorRun('E2E-cursor-shutdown')
+    isTrue(await grokStop(id, null, { reason: 'shutdown' }), 'accepted')
+    equal(lauf(id).status, 'running', 'an agent that was cut off has not finished')
+    equal(count(id, 'turn_end'), 0, 'and no turn end is on record')
+  })
+  await check('a command that never ends: the agent is asked once per set of tasks, and its own report closes the run', async () => {
+    const id = await cursorRun('E2E-cursor-devserver')
+    await grokStop(id, [TESTS, SERVER])
+    await watcherTick()
+    equal(count(id, 'background_asked'), 0, 'not before the window is over')
+    const age = () => db.prepare(`UPDATE runs SET background_wait=?, last_activity_at=datetime('now','-11 minutes') WHERE id=?`)
+      .run(JSON.stringify({ ...wait(id), since: Date.now() - 11 * 60_000 }), id)
+    age()
+    const inc = await import('../server/incidents.mjs')
+    await inc.reportIncident(id, { typ: 'billing_error', quelle: 'e2e', schwere: 'rot', beleg: 'E2E' })
+    await watcherTick()
+    equal(count(id, 'background_asked'), 0, 'nor into a dialog an open incident may stand for')
+    for (const v of inc.openIncidentsOf(id)) await inc.dismissIncident(v.id, 'e2e')
+    await watcherTick()
+    await grokStop(id, [TESTS, SERVER])
+    age()
+    await watcherTick()
+    equal(count(id, 'background_asked'), 1, 'the same tasks, one question')
+    await waitFor(async () => (await sh('tmux', ['capture-pane', '-p', '-J', '-S', '-200', '-t', `=${lauf(id).tmux_session}:`]))
+      .stdout.includes('Run the test suite; Start HTTP server'), { what: 'the question on the screen', timeoutMs: 8000 })
+    await grokStop(id, [SERVER])
+    age()
+    await watcherTick()
+    equal(count(id, 'background_asked'), 2, 'only the server is left: a new question')
+    equal(lauf(id).status, 'running', 'never closed by the clock')
+    isTrue((await flReport(id, ['done', 'finished, the server may go'])).ok, 'reported')
+    equal(lauf(id).status, 'done', 'the agent\'s word counts, whatever still runs')
+    equal(wait(id), null, 'and the wait is over')
+  })
+  await check('an overrun names the background work the run waits for', async () => {
+    const id = await cursorRun('E2E-cursor-background-overrun')
+    await grokStop(id, [SERVER])
+    db.prepare(`UPDATE runs SET started_at=datetime('now','-2 hours') WHERE id=?`).run(id)
+    const { registerPlugin, unregisterPlugin } = await import('../server/plugins/registry.mjs')
+    const sent = []
+    registerPlugin({ id: 'e2e-overrun', kind: 'notifier', label: 'E2E', async send(m) { sent.push(m); return { ok: true } } })
+    try { await watcherTick() } finally { unregisterPlugin('e2e-overrun') }
+    const overrunText = (runId) => sent.filter(m => m.runId === runId).map(m => m.text).join('\n')
+    isTrue(ereignisse(id).includes('anomaly:overrun'), 'the alarm reaches the operator and a supervisor')
+    contains(overrunText(id), 'waits for its own background work: Start HTTP server', 'and names the command')
+    equal(lauf(id).status, 'running', 'and closes nothing')
+    // An earlier attempt's report must not silence the only alarm a held run has.
+    db.prepare(`DELETE FROM events WHERE run_id=? AND kind IN ('anomaly:overrun','notified:overrun')`).run(id)
+    db.prepare(`UPDATE runs SET report_md='**Failed:** the first attempt' WHERE id=?`).run(id)
+    await watcherTick()
+    isTrue(ereignisse(id).includes('anomaly:overrun'), 'raised over an old report too')
+    await flReport(id, ['done', 'over'])
+  })
+  await check('a session that is closed takes its background work with it', async () => {
+    const id = await cursorRun('E2E-cursor-background-closed')
+    await grokStop(id, [SERVER])
+    isTrue(!!wait(id), 'held')
+    await postForm(`/api/runs/${id}/kill`, {})
+    equal(wait(id), null, 'no question goes to a later session about it')
+    db.prepare(`UPDATE runs SET background_wait='{"since":1,"tasks":[],"asked":false}' WHERE id=?`).run(id)
+    await postForm(`/api/runs/${id}/retry`, {})
+    await sessionMerken(id)
+    equal(wait(id), null, 'nor does a new attempt inherit one')
+    await flReport(id, ['done', 'over'])
+  })
   await check('a claude run is not closed by a turn end', async () => {
     // Every other harness has a dying process as its safety net; there the turn
     // end stays what it always was — a note.
@@ -7168,6 +7299,83 @@ echo "SCHWARM_DROSSEL result=OK gleichzeitig=$3"
     await stop(LATE.id)
     equal(lauf(LATE.id).report_md, 'the real report', 'and it stays')
     equal(countOf(LATE.id, 'turn_end_finished'), 1, 'the gate is not entered a second time')
+  })
+
+  await check('cursor: commits of a follow-up stay unmerged while its background command runs', async () => {
+    const l = await mergeRun({ harness: 'cursor', branch_mode: 'keiner' })
+    const commit = async (name) => {
+      writeFileSync(join(l.wt, name), 'x\n')
+      await g(l.wt, 'add', '-A')
+      await g(l.wt, '-c', 'user.email=e2e@test.local', '-c', 'user.name=E2E', 'commit', '-qm', `E2E: ${name}`)
+    }
+    const end = (backgroundTasks) => cursorHook(l.id, ['_turn_end'],
+      { hook_event_name: 'Stop', reason: 'end_turn', session_id: 'root', transcript_path: ROOT_FILE, backgroundTasks })
+    await commit(`background-one-${l.id.slice(0, 8)}.txt`)
+    await end([])
+    await integrate.integrateTick(Date.now() + 60_000)
+    await waitFor(() => lauf(l.id).merge_status === 'merged', { what: 'merged', timeoutMs: 30_000 })
+    await commit(`background-two-${l.id.slice(0, 8)}.txt`)
+    await end([{ id: '1', type: 'shell', status: 'running', description: 'Run the tests' }])
+    equal(lauf(l.id).followups, 0, 'no follow-up report yet')
+    isTrue(!!lauf(l.id).followup_since, 'but a clock runs, so nothing is forgotten')
+    isTrue(!!lauf(l.id).background_wait, 'held')
+    await end([])
+    equal(lauf(l.id).followups, 1, 'the woken turn delivers it')
+    equal(lauf(l.id).background_wait, null, 'and nothing is waited for')
+    await integrate.integrateTick(Date.now() + 60_000)
+    await waitFor(() => !lauf(l.id).followup_open, { what: 'the follow-up merged', timeoutMs: 30_000 })
+
+    // The same in the follow-up's own gate, and the agent's word against it.
+    const RUNNING = [{ id: '2', type: 'shell', status: 'running', description: 'More tests' }]
+    await commit(`background-three-${l.id.slice(0, 8)}.txt`)
+    writeFileSync(join(l.wt, `background-dirt-${l.id.slice(0, 8)}.txt`), 'x\n')
+    await end([])
+    equal(lauf(l.id).finish_state, 'awaiting_commit', 'a turn end opened the gate')
+    await end(RUNNING)
+    isTrue(!!lauf(l.id).background_wait && !!lauf(l.id).followup_since, 'held, with a clock')
+    await sendReport(l.id, { kind: 'done', text: 'my own report' })
+    await end(RUNNING)
+    equal(lauf(l.id).background_wait, null, 'the agent has reported: not held')
+    equal(lauf(l.id).followup_since, null, 'and the clock is off')
+    await commit(`background-four-${l.id.slice(0, 8)}.txt`)
+    await integrate.integrateTick(Date.now() + 60_000)
+    await waitFor(() => !lauf(l.id).followup_open, { what: 'merged on its word', timeoutMs: 30_000 })
+  })
+
+  await check('cursor: a gate that a turn end opened does not merge while a background command runs', async () => {
+    const l = await mergeRun({ harness: 'cursor', branch_mode: 'keiner' })
+    const end = (backgroundTasks) => cursorHook(l.id, ['_turn_end'],
+      { hook_event_name: 'Stop', reason: 'end_turn', session_id: 'root', transcript_path: ROOT_FILE, backgroundTasks })
+    const TASK = [{ id: '1', type: 'shell', status: 'running', description: 'Run the tests' }]
+    writeFileSync(join(l.wt, `gate-${l.id.slice(0, 8)}.txt`), 'x\n')
+    await end([])
+    equal(lauf(l.id).finish_state, 'awaiting_commit', 'the gate asks for the commit')
+    await end(TASK)
+    await g(l.wt, 'add', '-A')
+    await g(l.wt, '-c', 'user.email=e2e@test.local', '-c', 'user.name=E2E', 'commit', '-qm', 'E2E: in the gate')
+    // This run's own clock, not the loop's: another run of this group stands in the gate too.
+    db.prepare(`UPDATE runs SET finish_started_at=datetime('now','-1 hour') WHERE id=?`).run(l.id)
+    await integrate.integrateTick(Date.now() + 60_000)
+    equal(lauf(l.id).status, 'running', 'clean, long past the deadline, and still not merged')
+    equal(lauf(l.id).merge_status, null, 'nor handed to anybody')
+    await end([])
+    equal(lauf(l.id).background_wait, null, 'the command is over')
+    await integrate.integrateTick(Date.now() + 60_000)
+    await waitFor(() => lauf(l.id).merge_status === 'merged', { what: 'merged', timeoutMs: 30_000 })
+  })
+
+  await check('cursor: the agent\'s own report is merged whatever still runs', async () => {
+    const l = await mergeRun({ harness: 'cursor', branch_mode: 'keiner' })
+    writeFileSync(join(l.wt, `own-word-${l.id.slice(0, 8)}.txt`), 'x\n')
+    await sendReport(l.id, { kind: 'done', text: 'finished' })
+    equal(lauf(l.id).finish_state, 'awaiting_commit', 'reported, not committed')
+    await cursorHook(l.id, ['_turn_end'], { hook_event_name: 'Stop', reason: 'end_turn', session_id: 'root', transcript_path: ROOT_FILE,
+      backgroundTasks: [{ id: '1', type: 'shell', status: 'running', description: 'A dev server' }] })
+    equal(lauf(l.id).background_wait, null, 'not held')
+    await g(l.wt, 'add', '-A')
+    await g(l.wt, '-c', 'user.email=e2e@test.local', '-c', 'user.name=E2E', 'commit', '-qm', 'E2E: own word')
+    await integrate.integrateTick(Date.now() + 60_000)
+    await waitFor(() => lauf(l.id).merge_status === 'merged', { what: 'merged', timeoutMs: 30_000 })
   })
 
   await check('several of the hub\'s own messages submitted after the merge open no follow-up; a person\'s line opens exactly one', async () => {

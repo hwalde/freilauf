@@ -1751,14 +1751,37 @@ try {
     // cursor wants a flat list of { command } per event. claude's
     // { matcher, hooks: [...] } shape would be rejected — and a rejected hook
     // file is exactly the silent failure this whole detection is about.
-    const [datei, ...weitere] = HP.cursor.hookFiles({ flReport: '/bin/fl-report' })
-    equal(weitere.length, 0, 'one file')
+    const [datei] = HP.cursor.hookFiles({ flReport: '/bin/fl-report' })
     equal(datei.path, '.cursor/hooks.json', 'in the workspace, where cursor looks')
     const j = JSON.parse(datei.content)
     equal(j.hooks.stop[0].command, '/bin/fl-report _turn_end', 'stop reports the turn end')
     contains(j.hooks.sessionEnd[0].command, '_exit', 'sessionEnd is the second net')
     contains(j.hooks.sessionEnd[0].command, 'setsid', 'a dying process must not take the hook with it')
     isFalse(JSON.stringify(j).includes('"matcher"'), 'no claude shape')
+  })
+
+  await check('Grok Build\'s own Stop hook names the same command as the cursor entry', () => {
+    // The same command is what makes Grok run one of the two and not both
+    // (measured with 2.0.25); its own format is the one with the matcher group.
+    const files = Object.fromEntries(HP.cursor.hookFiles({ flReport: '/bin/fl-report' }).map(f => [f.path, f]))
+    const grok = JSON.parse(files['.grok/hooks/freilauf.json'].content)
+    equal(Object.keys(grok.hooks).join(','), 'Stop,Notification', 'the turn end and what became of background work')
+    equal(grok.hooks.Notification.map(n => `${n.matcher}:${n.hooks[0].command}`).join(','),
+      'task_complete:/bin/fl-report _task_end,idle_prompt:/bin/fl-report _settled', 'one kind each')
+    equal(grok.hooks.Stop[0].hooks[0].command, JSON.parse(files['.cursor/hooks.json'].content).hooks.stop[0].command, 'word for word')
+    equal(grok.hooks.Stop[0].hooks[0].type, 'command', 'its type')
+    for (const h of [...grok.hooks.Stop, ...grok.hooks.Notification].flatMap(g => g.hooks)) {
+      isTrue(h.timeout > 10, 'outlasts the 10 s fl-report waits for the hub before it writes to the inbox')
+    }
+  })
+
+  await check('cursor: what still runs at a turn end, and which stop is none', () => {
+    const task = { id: '587698', type: 'shell', label: 'Run the tests' }
+    equal(HP.cursor.pendingWork({ reason: 'end_turn', background: [task] }).length, 1, 'a background command')
+    equal(HP.cursor.pendingWork({ reason: 'end_turn', background: [] }).length, 0, 'nothing left')
+    equal(HP.cursor.pendingWork({}).length, 0, 'an older CLI says neither: closes as it always did')
+    equal(HP.cursor.pendingWork({ reason: 'shutdown' }), null, 'the session shutting down is no turn end')
+    equal(HP.cursor.pendingWork({ reason: 'channel_closed' }), null, 'nor is a client that went away')
   })
 
   await check('a hook of one of cursor\'s subagents is told apart by its transcript', () => {
@@ -1774,17 +1797,31 @@ try {
     // removed — the same trap the worktree extras once fell into.
     // '.freilauf' stands in front of every harness's own entries: it is where an
     // offloaded task goes (offloadPrompt), and it belongs to the hub the same way.
-    equal(harnessOwnedPaths('cursor').join(','), '.freilauf,.cursor', 'cursor: the task dir and its hook file')
+    equal(harnessOwnedPaths('cursor').join(','), '.freilauf,.cursor,.grok/hooks/freilauf.json,.grok/hooks/.gitignore',
+      'cursor: the task dir and its hook files — not a repo\'s whole .grok')
     equal(harnessOwnedPaths('claude').join(','), '.freilauf', 'claude brings no hook file of its own')
   })
 
   await check('an existing hooks.json is never overwritten', () => {
     const wt = join(sandbox, 'wt-hooks')
     mkdirSync(wt, { recursive: true })
-    equal(writeHarnessHooks('cursor', wt).join(','), '.cursor/hooks.json', 'the folder is created along with it')
+    equal(writeHarnessHooks('cursor', wt).join(','), '.cursor/hooks.json,.grok/hooks/freilauf.json,.grok/hooks/.gitignore', 'the folders are created along with them')
     writeFileSync(join(wt, '.cursor', 'hooks.json'), '{"mine":true}')
     equal(writeHarnessHooks('cursor', wt).join(','), '', 'a repo\'s own hooks stay untouched')
     equal(readFileSync(join(wt, '.cursor', 'hooks.json'), 'utf8'), '{"mine":true}', 'and unchanged')
+  })
+
+  await check('git never lists the Grok hook file, but lists what the agent adds next to it', async () => {
+    const { foreignChanges } = await import('../server/integrate.mjs')
+    const wt = join(sandbox, 'wt-grok-hooks')
+    mkdirSync(wt, { recursive: true })
+    const status = () => execFileSync('git', ['--no-optional-locks', 'status', '--porcelain'], { cwd: wt, encoding: 'utf8' })
+    execFileSync('git', ['init', '-q'], { cwd: wt })
+    writeHarnessHooks('cursor', wt)
+    isFalse(status().includes('.grok'), 'ignored, so `git add -A` leaves it behind')
+    equal(foreignChanges(status(), harnessOwnedPaths('cursor')).length, 0, 'a fresh worktree is clean')
+    writeFileSync(join(wt, '.grok', 'config.toml'), 'x = 1\n')
+    equal(foreignChanges(status(), harnessOwnedPaths('cursor')).length, 1, 'the agent\'s own file under .grok is its work')
   })
 
   await check('a turn is over when turn_ended is the LAST record', () => {
@@ -9500,7 +9537,7 @@ print(json.dumps([m.body_from_row(dict(row, supervisor=1)), m.body_from_row(dict
 
   await check('fl-report accepts the two attention kinds', () => {
     const report = readFileSync(new URL('../bin/fl-report', import.meta.url), 'utf8')
-    contains(report, '_working|_waiting) ;;', 'in the kind list')
+    for (const kind of ['_working', '_waiting']) isTrue(new RegExp(`^ +_turn_end\\|.*\\|${kind}\\b.*\\) ;;$`, 'm').test(report), `${kind} in the kind list`)
   })
 
   await check('the status word exists in every language', async () => {
@@ -16034,7 +16071,8 @@ process.stdout.write(JSON.stringify(out))
       const pin = (...a) => createHash('sha256').update(platformSuffix(...a).replaceAll(RUNS_DIR, '<RUNS>')).digest('hex').slice(0, 24)
       equal(pin(run, 'B', {}, null, null, null), '575bb18fbf5ecbc22176a85b', 'no supervisor: byte for byte the old prompt')
       equal(pin(run, 'B', { prompt_suffix: 'own' }, { merge_mode: 'hub', base_branch: 'trunk' }), '73e0ac91094e80092e83d63d', '… with merging and an own suffix')
-      equal(pin({ ...run, harness: 'cursor' }, 'B', {}), 'bc3474229f2c535c23a6c7e8', '… and with a harness\'s own lines')
+      // Re-pinned when cursor's own `promptRules` got the background exception.
+      equal(pin({ ...run, harness: 'cursor' }, 'B', {}), '4792c467e5d927d8ced30044', '… and with a harness\'s own lines')
       isFalse(/supervis|fl-report reply/i.test(plain), 'and not a word about supervision')
       const sup = platformSuffix(run, 'B', {}, null, null, 'supervised')
       contains(sup, '<freilauf-supervisor', 'a supervised run knows the tag')

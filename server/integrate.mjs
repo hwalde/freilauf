@@ -53,7 +53,7 @@ import { env } from './env.mjs'
 export const INTEGRATE_DIR = env('INTEGRATE_DIR') ?? join(homedir(), 'agents', 'integrate')
 
 /** The states the check loop owns. 'merging' belongs to the integrator alone. */
-const LOOP_STATES = ['checking', 'awaiting_commit', 'awaiting_merge', 'check_failed']
+export const LOOP_STATES = ['checking', 'awaiting_commit', 'awaiting_merge', 'check_failed']
 
 /** At most two git checks at a time — a repo with ten runs finishing must not fork twenty. */
 const CHECK_PARALLEL = Number(env('FINISH_PARALLEL') ?? 2) || 2
@@ -967,13 +967,15 @@ async function tickOnce(nowMs) {
     .all(...LOOP_STATES)
   // Deadlines first: a run that is out of time must not be checked again, it
   // must be escalated. While it is waiting_help the clock does not run — the
-  // agent is waiting for a HUMAN there, not the other way round.
+  // agent is waiting for a HUMAN there, not the other way round. Nor while the
+  // agent waits for background work of its own (reports.mjs, noteBackgroundWait):
+  // a clean worktree is then not yet the end of the work.
   const due = []
   for (const { id } of rows) {
     // Read again: the escalation of the run before it may have taken a while,
     // and this one may have moved on — or been escalated — meanwhile.
     const run = getRun(id)
-    if (!LOOP_STATES.includes(run?.finish_state) || run.status === 'waiting_help') continue
+    if (!LOOP_STATES.includes(run?.finish_state) || run.status === 'waiting_help' || run.background_wait) continue
     const started = parseDbUtc(run.finish_started_at)
     const repo = getRepo(run.repo_id)
     const timeout = Math.max(1, repo?.finish_timeout_min ?? 15) * 60_000
@@ -990,7 +992,7 @@ async function tickOnce(nowMs) {
   for (let i = 0; i < due.length; i += CHECK_PARALLEL) {
     await Promise.all(due.slice(i, i + CHECK_PARALLEL).map(async ({ id }) => {
       const run = getRun(id)
-      if (!LOOP_STATES.includes(run?.finish_state)) return
+      if (!LOOP_STATES.includes(run?.finish_state) || run.background_wait) return
       try {
         const repo = getRepo(run.repo_id)
         if (!repo) return

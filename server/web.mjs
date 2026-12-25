@@ -813,7 +813,7 @@ async function api(req, res, url) {
     // follow-up on top (resumeRun's `keepStatus`).
     if (!finished) {
       db.prepare(`UPDATE runs SET status='running', ended_at=NULL, exit_code=NULL,
-                  agent_state=NULL, agent_state_at=NULL WHERE id=?`).run(run.id)
+                  agent_state=NULL, agent_state_at=NULL, background_wait=NULL, background_ended=0 WHERE id=?`).run(run.id)
       resetIntegration(run.id)
     }
     addEvent(run.id, 'resume_requested', { previous_status: run.status, by: 'operator',
@@ -914,7 +914,7 @@ async function api(req, res, url) {
     db.prepare(`UPDATE runs SET status='running', started_at=datetime('now'),
                 last_activity_at=datetime('now'), ended_at=NULL, report_md=NULL, archived_at=NULL,
                 goal_sent_at=NULL, followups=0, followup_md=NULL, followup_open=0, followup_since=NULL,
-                agent_state=NULL, agent_state_at=NULL,
+                agent_state=NULL, agent_state_at=NULL, background_wait=NULL, background_ended=0,
                 tmux_closed_at=NULL, exit_code=NULL, resume_pending=0, resume_attempts=0, session_alive_at=NULL WHERE id=?`).run(m[1])
     // …and so does the integration: everything the finish gate and the
     // integrator wrote about the previous attempt is gone.

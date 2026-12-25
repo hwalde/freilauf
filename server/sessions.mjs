@@ -865,7 +865,7 @@ export function reconcileClosedSession(runId, source = 'session') {
   if (!run) return null
   syncChat(run)     // the session's last words are in the store now
   db.prepare(`UPDATE runs SET tmux_closed_at=COALESCE(tmux_closed_at, datetime('now')),
-              agent_state=NULL, agent_state_at=NULL WHERE id=?`).run(runId)
+              agent_state=NULL, agent_state_at=NULL, background_wait=NULL, background_ended=0 WHERE id=?`).run(runId)
   // THE THIRD CASE, and it is neither of the two the rule above names. "A
   // session the hub closed on purpose is an end; a session that went away by
   // itself is resumed" — but a caller that closed this session IN ORDER TO
@@ -1057,7 +1057,7 @@ export async function endRun(runId, { by = 'user', supervisorRun = null, reason 
     // worktree is assessed, exactly as the abort path below assesses its own
     // leftovers.
     db.prepare(`UPDATE runs SET tmux_closed_at=COALESCE(tmux_closed_at, datetime('now')),
-                agent_state=NULL, agent_state_at=NULL WHERE id=?`).run(runId)
+                agent_state=NULL, agent_state_at=NULL, background_wait=NULL, background_ended=0 WHERE id=?`).run(runId)
     let followupAbandoned = false
     if (run.followup_since) {
       addEvent(runId, 'followup_abandoned', supervisor ? { ...who, reason } : who)
@@ -1074,7 +1074,7 @@ export async function endRun(runId, { by = 'user', supervisorRun = null, reason 
   // …and what the agent last said about its attention goes with the session.
   db.prepare(`UPDATE runs SET status='aborted', ended_at=COALESCE(ended_at, datetime('now')),
               tmux_closed_at=COALESCE(tmux_closed_at, datetime('now')), finish_state=NULL,
-              followup_since=NULL, agent_state=NULL, agent_state_at=NULL WHERE id=?`).run(runId)
+              followup_since=NULL, agent_state=NULL, agent_state_at=NULL, background_wait=NULL, background_ended=0 WHERE id=?`).run(runId)
   // Same event kind reconcileClosedSession() writes, so "why did this run
   // stop?" has one answer to look for rather than two.
   addEvent(runId, 'aborted', supervisor ? { by: 'supervisor', supervisor_run: supervisorRun, reason }

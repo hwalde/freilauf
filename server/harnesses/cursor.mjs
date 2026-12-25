@@ -235,6 +235,19 @@ const plugin = {
   subagentHook: (body) => /\/agent-transcripts\/[^/]+\/subagents\//.test(String(body?.transcript_path ?? '')),
 
   /**
+   * What a turn end leaves running (docs/plugins.md). Grok Build's own `Stop`
+   * names every background command, monitor, subagent and scheduled prompt it
+   * will wake the agent for; a process the agent detached itself (`nohup … &`)
+   * is not among them, and nothing wakes it for one. The same event fires when
+   * the session shuts down, with another `reason`: that is no turn end. A CLI
+   * before Grok Build sends neither field and stays "nothing pending".
+   */
+  pendingWork(body) {
+    if (body?.reason && body.reason !== 'end_turn') return null
+    return Array.isArray(body?.background) ? body.background : []
+  },
+
+  /**
    * Hook files the hub writes into the worktree before the start (runner.mjs).
    * cursor reads <workspace>/.cursor/hooks.json; the format is one flat list of
    * { command } objects per event — NOT claude's { matcher, hooks: [...] } shape.
@@ -254,9 +267,23 @@ const plugin = {
    * fires again at the end of that turn. A message sent while the agent works is
    * queued and fires it when its own turn starts, minutes later if need be. A
    * hook that prints nothing lets the prompt through.
+   *
+   * `.grok/hooks/freilauf.json` is Grok Build's own format, and only its `Stop`
+   * carries what `pendingWork` reads. Both files name the SAME command on
+   * purpose: Grok then skips the cursor entry and the turn end arrives once
+   * (measured with 2.0.25), while an older cursor-agent reads only the first
+   * file. It also reaches a repository that brings its own `.cursor/hooks.json`.
+   *
+   * `task_complete` announces the one turn no payload does: a command that ends
+   * DURING a turn is listed no more at its end, and Grok wakes the agent for it
+   * right after. Only an agent that collected the result in that turn is not
+   * woken; `idle_prompt`, a minute after the last turn, says so.
    */
   hookFiles({ flReport }) {
     const cmd = (...args) => `${flReport} ${args.join(' ')}`
+    // Grok kills a Notification hook after 5 s by default; fl-report may wait 10 s for the hub before it
+    // falls back to the inbox, and a lost `_task_end` closes the run too early.
+    const native = (...args) => [{ type: 'command', command: cmd(...args), timeout: 30 }]
     return [{
       path: '.cursor/hooks.json',
       content: JSON.stringify({
@@ -267,11 +294,27 @@ const plugin = {
           sessionEnd: [{ command: `setsid -f ${cmd('_exit')} >/dev/null 2>&1` }],
         },
       }, null, 2) + '\n',
+    }, {
+      path: '.grok/hooks/freilauf.json',
+      ignored: true,
+      content: JSON.stringify({ hooks: {
+        Stop: [{ hooks: native('_turn_end') }],
+        Notification: [
+          { matcher: 'task_complete', hooks: native('_task_end') },
+          { matcher: 'idle_prompt', hooks: native('_settled') },
+        ],
+      } }, null, 2) + '\n',
+    }, {
+      // The agent commits with `git add -A`; neither file may travel with it. (Where
+      // the repository brings this very file, it decides, and the hook can.)
+      path: '.grok/hooks/.gitignore',
+      ignored: true,
+      content: '/freilauf.json\n/.gitignore\n',
     }]
   },
 
   /** How the hub learns whether this agent works or waits — see `hookFiles`. */
-  attention: { source: 'hookFiles', note: 'beforeSubmitPrompt → _working prompt, stop → _turn_end' },
+  attention: { source: 'hookFiles', note: 'beforeSubmitPrompt → _working prompt, stop/Stop → _turn_end' },
 
   /**
    * Extra prompt lines for this harness (runner.mjs appends them to the platform
@@ -286,6 +329,8 @@ const plugin = {
     'call below has to be your LAST tool call, inside this same turn — afterwards there is nothing',
     'left to call it from. A summary printed into the chat is not a report: nobody reads the TUI.',
     '`fl-report` is an ordinary program on PATH; run it with your shell tool like any other command.',
+    'One exception: while a background command of your own is still running, ending your turn keeps the',
+    'run open, and you are woken when the command is over. Stop dev servers before you report.',
   ].join('\n'),
 
   /**

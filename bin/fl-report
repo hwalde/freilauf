@@ -25,6 +25,7 @@
 #   fl-report _api_error [error] ["text"]         Rate-limit/provider error (from hooks);
 #                                                  without arguments: Claude hook JSON on stdin
 #   fl-report _turn_end|_exit|_rate_limit|_idle|_pane_died [exit]   internal hooks
+#   fl-report _task_end | _settled                 a background task ended / the session is idle
 #   fl-report _working [prompt|tool] | _waiting    the agent's attention (from hooks):
 #                                                  it started processing input / its
 #                                                  turn is over and it waits for a human.
@@ -41,7 +42,7 @@
 set -euo pipefail
 
 usage() {
-    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 [[ $# -ge 1 ]] || { usage >&2; exit 2; }
@@ -49,7 +50,7 @@ KIND="$1"; shift
 
 case "$KIND" in
     done|failed|help|progress|branch|pr|access|reply) ;;
-    _turn_end|_exit|_rate_limit|_idle|_pane_died|_api_error|_working|_waiting) ;;
+    _turn_end|_exit|_rate_limit|_idle|_pane_died|_api_error|_working|_waiting|_task_end|_settled) ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'unknown kind: %s\n' "$KIND" >&2; exit 2 ;;
 esac
@@ -71,7 +72,7 @@ if [[ -z "$RUN_ID" ]]; then
     exit 3
 fi
 
-TEXT="" ; FILE_ARG="" ; DETAIL_ARG="" ; ERR="" ; SESSION_ID="" ; PROMPT_HEAD="" ; PROMPT_LEN="" ; TRANSCRIPT=""
+TEXT="" ; FILE_ARG="" ; DETAIL_ARG="" ; ERR="" ; SESSION_ID="" ; PROMPT_HEAD="" ; PROMPT_LEN="" ; TRANSCRIPT="" ; TURN_END=""
 # Claude calls the StopFailure hook without arguments and delivers the event as JSON
 # on stdin: { "error": "rate_limit", "last_assistant_message": "…", "session_id": "…" }.
 # The other hook kinds (Stop, SessionEnd, Notification) get the same JSON shape.
@@ -79,7 +80,7 @@ TEXT="" ; FILE_ARG="" ; DETAIL_ARG="" ; ERR="" ; SESSION_ID="" ; PROMPT_HEAD="" 
 # process the agent spawned (which inherits hooks and FL_RUN_ID but carries its own
 # session id) — its failures must not land on the run as incidents.
 if [[ "$KIND" == "_api_error" || "$KIND" == "_turn_end" || "$KIND" == "_exit" || "$KIND" == "_idle" \
-      || "$KIND" == "_working" || "$KIND" == "_waiting" ]]; then
+      || "$KIND" == "_working" || "$KIND" == "_waiting" || "$KIND" == "_task_end" || "$KIND" == "_settled" ]]; then
     HOOK_JSON=""
     if [[ "$KIND" == "_api_error" ]]; then
         if [[ -n "${1:-}" ]]; then
@@ -118,6 +119,30 @@ except Exception: pass' 2>/dev/null || true)"
         TRANSCRIPT="$(printf '%s' "$HOOK_JSON" | python3 -c 'import json,sys
 try: j=json.load(sys.stdin); print(str(j.get("transcript_path") or "")[:1000])
 except Exception: pass' 2>/dev/null || true)"
+        # Why a turn ended and which work of the agent's own is still running, for
+        # `_turn_end` only. Grok Build (cursor) names both in its Stop payload; the
+        # list is sent only when the payload had one, because absent means "this
+        # CLI does not say", not "nothing is running".
+        if [[ "$KIND" == "_turn_end" ]]; then
+            TURN_END="$(printf '%s' "$HOOK_JSON" | python3 -c 'import json,sys
+try:
+    j = json.load(sys.stdin)
+    out = {}
+    if j.get("reason"): out["reason"] = str(j["reason"])[:40]
+    pick = lambda *names: next((j[n] for n in names if isinstance(j.get(n), list)), None)
+    line = lambda v: " ".join(str(v or "").split())[:120]
+    tasks, crons = pick("backgroundTasks", "background_tasks"), pick("sessionCrons", "session_crons")
+    if tasks is not None or crons is not None:
+        out["background"] = [
+            {"id": line(t.get("id")), "type": line(t.get("type")), "label": line(t.get("description") or t.get("command"))}
+            for t in (tasks or []) if isinstance(t, dict)
+        ][:20] + [
+            {"id": line(c.get("id")), "type": "schedule", "label": line(c.get("prompt") or c.get("schedule"))}
+            for c in (crons or []) if isinstance(c, dict)
+        ][:20]
+    print(json.dumps(out))
+except Exception: pass' 2>/dev/null || true)"
+        fi
         # The START of the submitted line, for `_working prompt` only. Claude's
         # UserPromptSubmit payload carries the text as `prompt` (measured on
         # 2.1.261: cwd, hook_event_name, permission_mode, prompt, prompt_id,
@@ -162,7 +187,7 @@ if [[ "$KIND" == "reply" && -z "${TEXT//[[:space:]]/}" ]]; then
 fi
 
 # Build the payload as JSON with python3 (quoting-safe, no jq dependency).
-PAYLOAD="$(python3 - "$KIND" "$TEXT" "$FILE_ARG" "$DETAIL_ARG" "$ERR" "$SESSION_ID" "$PROMPT_HEAD" "$TRANSCRIPT" "$PROMPT_LEN" <<'PY'
+PAYLOAD="$(python3 - "$KIND" "$TEXT" "$FILE_ARG" "$DETAIL_ARG" "$ERR" "$SESSION_ID" "$PROMPT_HEAD" "$TRANSCRIPT" "$PROMPT_LEN" "$TURN_END" <<'PY'
 # `os` is used below for os.path.isfile — it was lost once, and the failure is
 # invisible until the ONE call that matters: `fl-report done --file <report>`
 # dies with a NameError, so an agent finishes its work and cannot say so.
@@ -173,6 +198,7 @@ kind, text, file_arg, detail_arg, err, session_id = sys.argv[1], sys.argv[2], sy
 prompt_head = sys.argv[7] if len(sys.argv) > 7 else ""
 transcript = sys.argv[8] if len(sys.argv) > 8 else ""
 prompt_len = sys.argv[9] if len(sys.argv) > 9 else ""
+turn_end = sys.argv[10] if len(sys.argv) > 10 else ""
 body = {"kind": kind}
 if kind == "_api_error":
     body["error"] = err or "unknown"
@@ -213,6 +239,8 @@ if session_id:
     body["session_id"] = session_id
 if transcript:
     body["transcript_path"] = transcript
+if turn_end:
+    body.update(json.loads(turn_end))
 print(json.dumps(body))
 PY
 )"
