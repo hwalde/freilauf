@@ -551,12 +551,19 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
 - A turn end that leaves background work of the agent's own running (the plugin's
   `pendingWork`) closes no run and takes up no follow-up; the next turn end
   without any does. `null` from `pendingWork` is no turn end and is dropped.
+  The same in the finish gate where a turn end opened it (no check, no deadline
+  meanwhile); an agent that reported there is merged whatever still runs.
+- Known gap: a command that ends just before the turn does is no longer pending,
+  so the run closes although the CLI wakes the agent once more for it. Nothing
+  announces that turn (measured, `docs/pitfalls.md`), and a grace period would
+  be a guess; commits it makes are taken up as a follow-up.
 - Such a wait (`runs.background_wait`) never ends a run by the clock, because
   the hub cannot tell a test run from a dev server: after ten silent minutes
   the agent is asked, once per set of tasks (not while an incident is open), and
   the overrun alarm reaches the operator or the supervisor. The agent's own
   report ends the wait, whatever still runs. A held follow-up has an open
-  commission, so that its alarm has a clock.
+  commission, so that its alarm has a clock. A follow-up without new commits is
+  not held: there is nothing to merge, and a server the operator asked for stays.
 - A report from a finished run is a follow-up: same command, appended to
   `report_md` and kept in `followup_md`, same finish gate with
   `finish_started_at` reset, `followup_open` tells the integrator's three ends

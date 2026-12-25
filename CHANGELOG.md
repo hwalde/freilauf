@@ -32,7 +32,9 @@ a day on which nothing was released.
   nothing left running. A run that is really finished closes as fast as before.
   If a command never ends (a dev server), Freilauf asks the agent after ten quiet
   minutes to stop it and report; the message about an exceeded duration names the
-  command. This needs the current CLI (Grok Build): sandboxed cursor runs use an
+  command. One gap stays: when the command ends in the last seconds of the turn, the
+  run still closes at once; commits made after that arrive as a follow-up.
+  This needs the current CLI (Grok Build): sandboxed cursor runs use an
   older one that does not say what is still running. Sessions started before the
   update keep the old behaviour.
 - A cursor session that is shut down in the middle of its work does not count as

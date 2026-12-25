@@ -229,8 +229,25 @@ function noteBackgroundWait(run, tasks) {
   noteAgentState(run, 'working', 'background')
 }
 
+/** The wait is over. In the finish gate its deadline starts anew: it stood still meanwhile (integrate.mjs, tickOnce). */
 export function clearBackgroundWait(runId) {
-  db.prepare('UPDATE runs SET background_wait=NULL WHERE id=? AND background_wait IS NOT NULL').run(runId)
+  db.prepare(`UPDATE runs SET background_wait=NULL,
+              finish_started_at=CASE WHEN finish_state IS NULL THEN finish_started_at ELSE datetime('now') END
+              WHERE id=? AND background_wait IS NOT NULL`).run(runId)
+}
+
+/**
+ * Is it the turn end, and not a word of the agent's, that ends this work? Then
+ * work left running holds it. True for a running run, and in the finish gate
+ * where a turn end opened it: the loop would merge the moment the worktree is
+ * clean. An agent that reported, or asked for help, has said where it stands.
+ */
+async function turnEndDecides(run) {
+  if (!getHarness(run.harness)?.turnEndsRun || run.status === 'waiting_help') return false
+  if (!run.finish_state) return run.status === 'running'
+  const report = String((run.followup_open ? run.followup_md : run.report_md) ?? '')
+  if (![CLOSED_BY_TURN_END, TAKEN_BY_TURN_END].some(note => report.includes(note))) return false
+  return (await import('./integrate.mjs')).LOOP_STATES.includes(run.finish_state)
 }
 
 // ------------------------------------------------ a dead pane, and who killed it
@@ -907,9 +924,7 @@ export async function handleReport(runId, body, via = 'http') {
     case '_turn_end': {
       addEvent(runId, 'turn_end')
       const pending = pendingWork(run, body)
-      // Only where this turn end would close the run: one that asked for help or
-      // is in the finish gate has said where it stands.
-      if (pending.length && run.status === 'running' && !run.finish_state && getHarness(run.harness)?.turnEndsRun) {
+      if (pending.length && await turnEndDecides(run)) {
         noteBackgroundWait(run, pending)
         break
       }
@@ -1103,6 +1118,7 @@ async function handleAccessRequest(run, text, { followup = false } = {}) {
 
 /** How the note under a report the hub wrote itself begins — and how such a report is recognised. */
 const CLOSED_BY_TURN_END = '_(Freilauf closed this run: the agent ended its turn without calling `fl-report done`'
+const TAKEN_BY_TURN_END = '_(Freilauf took this as a follow-up report: the agent ended its turn with new commits and without calling `fl-report done`'
 
 /** Closing words of a later turn, into a report that is only closing words so far. */
 function addClosingWords(run, words) {
@@ -1269,7 +1285,16 @@ async function handleFollowUp(run, body, via) {
   }
   if (kind === '_turn_end') {
     const pending = pendingWork(run, body)
-    if (!pending.length) clearBackgroundWait(runId)
+    if (pending.length && run.finish_state && await turnEndDecides(run)) {
+      if (!run.followup_since) startFollowUpCommission(runId, null, 'background')
+      noteBackgroundWait(run, pending)
+      return { ok: true, message: null }
+    }
+    if (!pending.length) {
+      // The commission a hold in the gate opened; the follow-up itself has reported.
+      if (run.background_wait && run.finish_state) endFollowUpCommission(runId)
+      clearBackgroundWait(runId)
+    }
     noteAgentState(run, 'waiting', 'turn_end')
     await followUpByTurnEnd(run, 'stop hook', pending)
     return { ok: true, message: null }
@@ -1438,6 +1463,7 @@ async function followUpDone(run, text, detail, via) {
   // exactly as a first run does. Its text was already appended; the gate is
   // simply asked again.
   if (run.followup_open && run.finish_state) {
+    endFollowUpCommission(runId)   // one that a hold in the gate opened
     if (detail) db.prepare(`UPDATE runs SET followup_detail_md=? WHERE id=?`).run(detail, runId)
     noteReport(runId, { seq: run.followups ?? 0, type: 'followup', detail })
     const gate = await finishGate(runId, '', via)
@@ -1485,7 +1511,7 @@ export async function followUpByTurnEnd(run, source, pending = []) {
     return false
   }
   const state = run.harness === 'cursor' ? transcriptState(run) : null
-  const note = `_(Freilauf took this as a follow-up report: the agent ended its turn with new commits and without calling \`fl-report done\` — noticed via ${source}.)_`
+  const note = `${TAKEN_BY_TURN_END} — noticed via ${source}.)_`
   const text = [state?.lastAnswer, note].filter(Boolean).join('\n\n')
   addEvent(run.id, 'turn_end_finished', { source, transcript: !!state?.lastAnswer, followup: true })
   await followUpDone(run, text, 'internal')
@@ -1512,7 +1538,9 @@ export async function completeFollowUp(runId, { mergeLine = null, merged = false
     ORDER BY id DESC LIMIT 1`).get(runId)?.ts
   const prevMs = prev ? Date.parse(prev.replace(' ', 'T') + 'Z') : NaN
   const minutes = Number.isFinite(prevMs) ? Math.round((Date.now() - prevMs) / 60000) : null
-  db.prepare('UPDATE runs SET followup_open=0 WHERE id=?').run(runId)
+  // Merged by hand while it was held: nothing waits any more.
+  if (run.background_wait) endFollowUpCommission(runId)
+  db.prepare('UPDATE runs SET followup_open=0, background_wait=NULL WHERE id=?').run(runId)
   addEvent(runId, 'followup_done', { n, merged, merge: mergeLine })
   if (notify) {
     await notifyRun(runId, 'followup', followUpText(run, run.followup_md, mergeLine, { n, minutes }),

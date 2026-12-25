@@ -291,7 +291,8 @@ const plugin = {
       ignored: true,
       content: JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: cmd('_turn_end') }] }] } }, null, 2) + '\n',
     }, {
-      // The agent commits with `git add -A`; neither file may travel with it.
+      // The agent commits with `git add -A`; neither file may travel with it. (Where
+      // the repository brings this very file, it decides, and the hook can.)
       path: '.grok/hooks/.gitignore',
       ignored: true,
       content: '/freilauf.json\n/.gitignore\n',
@@ -314,6 +315,8 @@ const plugin = {
     'call below has to be your LAST tool call, inside this same turn — afterwards there is nothing',
     'left to call it from. A summary printed into the chat is not a report: nobody reads the TUI.',
     '`fl-report` is an ordinary program on PATH; run it with your shell tool like any other command.',
+    'One exception: while a background command of your own is still running, ending your turn keeps the',
+    'run open, and you are woken when the command is over. Stop dev servers before you report.',
   ].join('\n'),
 
   /**

@@ -474,7 +474,9 @@ async function watchRun(run) {
     // stands since. Reporting progress buys another expected duration, not
     // immunity — a run that goes past THAT too is the silent hang this alarm is
     // for, and it may be raised again because the retraction re-armed it.
-    if (!inFinishGate && now - clockFrom > expectedMs && !run.report_md) {
+    // A run held by background work has no other alarm, so neither an earlier
+    // attempt's report nor the gate (its deadline stands still) silences this one.
+    if (now - clockFrom > expectedMs && (run.background_wait || (!inFinishGate && !run.report_md))) {
       addEventOnce(run.id, 'anomaly:overrun')
       await notifyRun(run.id, 'overrun',
         `🔴 Run exceeds the expected duration (${run.expected_minutes} min) without a report.${backgroundNote(run)}`)
@@ -485,7 +487,7 @@ async function watchRun(run) {
     await ensureLogPipe(run)
     await scanLog(run)
     if (run.tmux_session && st.pane_dead !== '1') await watchScreen(run, lastAct)
-    if (run.background_wait && !inFinishGate && st.pane_dead !== '1') await askAboutBackground(run, lastAct)
+    if (run.background_wait && st.pane_dead !== '1') await askAboutBackground(run, lastAct)
     // cursor's second end channel, independent of any hook (see below).
     if (await cursorTurnEndDetected(run)) return
     // red: a Claude window that concerns THIS run is at 100 %. Only a claude
@@ -580,7 +582,8 @@ async function watchFollowUps() {
     // deadline is the finish gate's (`finish_started_at`), not this clock.
     // One on its way back (a lost session, waiting on the budget gate) has no
     // agent working either.
-    if (run.finish_state || run.followup_open || run.resume_pending) continue
+    // Held in the gate by background work, that deadline stands still.
+    if (((run.finish_state || run.followup_open) && !run.background_wait) || run.resume_pending) continue
     if (run.background_wait) await askAboutBackground(run, parseDbUtc(lastActAt))
     // The agent answered and sits at its prompt (its own hook said so): the
     // commission is open because nobody reported, but nothing is being worked
@@ -898,16 +901,15 @@ export const BACKGROUND_QUESTION = 'Freilauf: your turn ended, but background wo
 
 /**
  * A held run (reports.mjs, noteBackgroundWait) whose agent has been silent for
- * the whole window: ask it, once per set of tasks. Silence is measured on the
- * conversation as well as on the wait, because the turn the CLI wakes the agent
- * for announces itself through no hook. A run with an open incident may be
+ * the whole window: ask it, once per set of tasks. The clock also starts over
+ * with every turn the conversation records. A run with an open incident may be
  * standing at a dialog, where the text would be an answer; it is not asked.
  */
 async function askAboutBackground(run, lastActMs) {
   // The row of this pass may be older than the turn end that settled the wait.
   const row = db.prepare('SELECT * FROM runs WHERE id=?').get(run.id)
   const wait = backgroundWait(row)
-  if (!wait || wait.asked || row.finish_state || !row.tmux_session || row.tmux_closed_at) return
+  if (!wait || wait.asked || row.finish_state === 'merging' || !row.tmux_session || row.tmux_closed_at) return
   if (Date.now() - Math.max(wait.since, lastActMs || 0) < backgroundAskMs()) return
   if (openIncidentsOf(run.id).length) return
   db.prepare('UPDATE runs SET background_wait=? WHERE id=?').run(JSON.stringify({ ...wait, asked: true }), run.id)
@@ -924,11 +926,11 @@ function backgroundNote(run) {
 /**
  * cursor: the turn end WITHOUT a hook.
  *
- * The `stop` hook in the worktree's `.cursor/hooks.json` is the fast path — it
- * reports within a second. This is the one that also works when the hook is not
- * there: a repository that brings its own hooks.json keeps the hub from writing
- * one (runner.mjs never overwrites), and a cursor version could rename the
- * event. The transcript cannot go away, because it is where cursor keeps the
+ * The stop hooks in the worktree (`.cursor/hooks.json`, `.grok/hooks/`) are the
+ * fast path — they report within a second. This is the one for a cursor-agent
+ * before Grok Build where the hook is not there: a repository that brings its own
+ * hooks.json keeps the hub from writing one (runner.mjs never overwrites), and a
+ * cursor version could rename the event. The transcript cannot go away, because it is where cursor keeps the
  * conversation: a finished turn ends the file with {"type":"turn_ended"}.
  *
  * Costs one file read per pass and per running cursor run — the same thing
