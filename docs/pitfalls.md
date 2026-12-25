@@ -165,8 +165,8 @@ change are in `AGENTS.md`.
   2.0.25): login in `~/.grok/auth.json`, transcripts below
   `~/.grok/agent-host/projects`, no `turn_ended` record, and `.cursor/hooks.json`
   entries run only with `GROK_CURSOR_HOOK_ENTRIES=1`. The update drops the old login.
-  A repository with its own `.cursor/hooks.json` keeps the hub's hooks out, so its
-  runs end only by `fl-report done`.
+  A repository with its own `.cursor/hooks.json` keeps that file of the hub's out;
+  the turn end still arrives through `.grok/hooks/freilauf.json`.
 - Grok Build positions every row with `CSI row;col H` and redraws only the cells that
   changed: a recording of 3.5 MB holds one line break, and a sentence can stand in it
   in pieces (`You'v`, `hit your u`, `age limit`). Only the rendered pane
@@ -189,7 +189,21 @@ change are in `AGENTS.md`.
   while the main agent works on. Only `transcript_path` (`…/subagents/…`) and the
   session id differ.
 - The main agent's `stop` also fires while a background command of its own still
-  runs, and again after the turn it wakes up for; nothing in the payload says so.
+  runs, and again after the turn it wakes up for. The `.cursor/hooks.json` payload
+  does not say so; Grok's own `Stop` (`.grok/hooks/*.json`, matcher groups) lists
+  shells, monitors and subagents in `backgroundTasks` (2.0.25). A process detached
+  with `nohup … &` is not listed and wakes nobody. The process tree is no
+  substitute: MCP servers are children of the CLI too.
+- Grok's own `Stop` fires once more when the session shuts down, with
+  `reason: "shutdown"` instead of `end_turn` and no `backgroundTasks`; the
+  `.cursor/hooks.json` entry does not.
+- When both files name the same command, Grok runs only its own format's hook;
+  with different commands it runs both.
+- The turn a finished background task wakes the agent for fires no prompt hook. A
+  task that ends during the turn is listed no more, and still wakes the agent once
+  after it.
+- A line typed while a background command runs does not stop the command; the agent
+  answers it and is still woken.
 - A message sent while the agent works is queued, and `beforeSubmitPrompt` fires
   only when its turn starts; the payload carries the whole text, long pastes
   included.

@@ -235,6 +235,19 @@ const plugin = {
   subagentHook: (body) => /\/agent-transcripts\/[^/]+\/subagents\//.test(String(body?.transcript_path ?? '')),
 
   /**
+   * What a turn end leaves running (docs/plugins.md). Grok Build's own `Stop`
+   * names every background command, monitor, subagent and scheduled prompt it
+   * will wake the agent for; a process the agent detached itself (`nohup … &`)
+   * is not among them, and nothing wakes it for one. The same event fires when
+   * the session shuts down, with another `reason`: that is no turn end. A CLI
+   * before Grok Build sends neither field and stays "nothing pending".
+   */
+  pendingWork(body) {
+    if (body?.reason && body.reason !== 'end_turn') return null
+    return Array.isArray(body?.background) ? body.background : []
+  },
+
+  /**
    * Hook files the hub writes into the worktree before the start (runner.mjs).
    * cursor reads <workspace>/.cursor/hooks.json; the format is one flat list of
    * { command } objects per event — NOT claude's { matcher, hooks: [...] } shape.
@@ -254,6 +267,12 @@ const plugin = {
    * fires again at the end of that turn. A message sent while the agent works is
    * queued and fires it when its own turn starts, minutes later if need be. A
    * hook that prints nothing lets the prompt through.
+   *
+   * `.grok/hooks/freilauf.json` is Grok Build's own format, and only its `Stop`
+   * carries what `pendingWork` reads. Both files name the SAME command on
+   * purpose: Grok then skips the cursor entry and the turn end arrives once
+   * (measured with 2.0.25), while an older cursor-agent reads only the first
+   * file. It also reaches a repository that brings its own `.cursor/hooks.json`.
    */
   hookFiles({ flReport }) {
     const cmd = (...args) => `${flReport} ${args.join(' ')}`
@@ -267,11 +286,20 @@ const plugin = {
           sessionEnd: [{ command: `setsid -f ${cmd('_exit')} >/dev/null 2>&1` }],
         },
       }, null, 2) + '\n',
+    }, {
+      path: '.grok/hooks/freilauf.json',
+      ignored: true,
+      content: JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: cmd('_turn_end') }] }] } }, null, 2) + '\n',
+    }, {
+      // The agent commits with `git add -A`; neither file may travel with it.
+      path: '.grok/hooks/.gitignore',
+      ignored: true,
+      content: '/freilauf.json\n/.gitignore\n',
     }]
   },
 
   /** How the hub learns whether this agent works or waits — see `hookFiles`. */
-  attention: { source: 'hookFiles', note: 'beforeSubmitPrompt → _working prompt, stop → _turn_end' },
+  attention: { source: 'hookFiles', note: 'beforeSubmitPrompt → _working prompt, stop/Stop → _turn_end' },
 
   /**
    * Extra prompt lines for this harness (runner.mjs appends them to the platform

@@ -5,9 +5,9 @@ import { inOpenReview } from './review.mjs'
 import { readdirSync, readFileSync, writeFileSync, existsSync, statSync, openSync, readSync, closeSync } from 'node:fs'
 import { join, dirname, basename } from 'node:path'
 import db, { getRepo, getRun, addEvent, announceRun, allSettings } from './db.mjs'
-import { RUNS_DIR, sh, parseDbUtc, shortId } from './util.mjs'
+import { RUNS_DIR, sh, parseDbUtc, shortId, sendHubMessage } from './util.mjs'
 import { notify, notifyOnFor } from './notify.mjs'
-import { handleReport, addEventOnce, notifyRun, branchSyncState, finishByTurnEnd, followUpHeader, clearAnomalies, abandonFollowUp } from './reports.mjs'
+import { handleReport, addEventOnce, notifyRun, branchSyncState, finishByTurnEnd, followUpHeader, clearAnomalies, abandonFollowUp, backgroundWait, backgroundLabels } from './reports.mjs'
 import { transcriptState as cursorTranscriptState } from './cursor-transcript.mjs'
 import { storeActivity, openStore, runSessionIds, runStartMs, isV2Store, storeErrors } from './opencode-store.mjs'
 import { syncChat } from './opencode-chat.mjs'
@@ -477,7 +477,7 @@ async function watchRun(run) {
     if (!inFinishGate && now - clockFrom > expectedMs && !run.report_md) {
       addEventOnce(run.id, 'anomaly:overrun')
       await notifyRun(run.id, 'overrun',
-        `🔴 Run exceeds the expected duration (${run.expected_minutes} min) without a report.`)
+        `🔴 Run exceeds the expected duration (${run.expected_minutes} min) without a report.${backgroundNote(run)}`)
     }
     // Rate limit / provider errors: hooks report themselves (reports.mjs); here are
     // the two sources the hub reads from the outside — transcript and pipe-pane log.
@@ -485,6 +485,7 @@ async function watchRun(run) {
     await ensureLogPipe(run)
     await scanLog(run)
     if (run.tmux_session && st.pane_dead !== '1') await watchScreen(run, lastAct)
+    if (run.background_wait && !inFinishGate && st.pane_dead !== '1') await askAboutBackground(run, lastAct)
     // cursor's second end channel, independent of any hook (see below).
     if (await cursorTurnEndDetected(run)) return
     // red: a Claude window that concerns THIS run is at 100 %. Only a claude
@@ -580,6 +581,7 @@ async function watchFollowUps() {
     // One on its way back (a lost session, waiting on the budget gate) has no
     // agent working either.
     if (run.finish_state || run.followup_open || run.resume_pending) continue
+    if (run.background_wait) await askAboutBackground(run, parseDbUtc(lastActAt))
     // The agent answered and sits at its prompt (its own hook said so): the
     // commission is open because nobody reported, but nothing is being worked
     // on, and "follow-up exceeds the expected duration" would alarm about a
@@ -595,7 +597,7 @@ async function watchFollowUps() {
     if (elapsed > expectedMs) {
       addEventOnce(run.id, 'anomaly:followup_overrun')
       await notifyRun(run.id, 'followup_overrun',
-        `${followUpHeader(run, 'FOLLOW-UP OVERRUN')}\n\n🔴 Follow-up work exceeds the expected duration (${run.expected_minutes} min) without a follow-up report.`)
+        `${followUpHeader(run, 'FOLLOW-UP OVERRUN')}\n\n🔴 Follow-up work exceeds the expected duration (${run.expected_minutes} min) without a follow-up report.${backgroundNote(run)}`)
     }
   }
 }
@@ -882,6 +884,43 @@ function syncOpenChats() {
   for (const run of rows) syncChat(run, { periodic: true })
 }
 
+/** How long an agent may sit behind its own background work before the hub asks about it. */
+export function backgroundAskMs() {
+  const raw = env('BACKGROUND_ASK_MS')
+  return raw && Number(raw) > 0 ? Number(raw) : 10 * 60_000
+}
+
+/** The question about work that may never end (a dev server), as the agent reads it. */
+export const BACKGROUND_QUESTION = 'Freilauf: your turn ended, but background work of yours is still running: {tasks}. '
+  + 'This run stays open because of it. If you are waiting for the result, say so in one sentence and end your turn; '
+  + 'you are woken when it is there. If your work is finished, stop what is still running (a dev server too), '
+  + 'commit, and report with `fl-report done` as your instructions say.'
+
+/**
+ * A held run (reports.mjs, noteBackgroundWait) whose agent has been silent for
+ * the whole window: ask it, once per set of tasks. Silence is measured on the
+ * conversation as well as on the wait, because the turn the CLI wakes the agent
+ * for announces itself through no hook. A run with an open incident may be
+ * standing at a dialog, where the text would be an answer; it is not asked.
+ */
+async function askAboutBackground(run, lastActMs) {
+  // The row of this pass may be older than the turn end that settled the wait.
+  const row = db.prepare('SELECT * FROM runs WHERE id=?').get(run.id)
+  const wait = backgroundWait(row)
+  if (!wait || wait.asked || row.finish_state || !row.tmux_session || row.tmux_closed_at) return
+  if (Date.now() - Math.max(wait.since, lastActMs || 0) < backgroundAskMs()) return
+  if (openIncidentsOf(run.id).length) return
+  db.prepare('UPDATE runs SET background_wait=? WHERE id=?').run(JSON.stringify({ ...wait, asked: true }), run.id)
+  const r = await sendHubMessage(row.tmux_session, BACKGROUND_QUESTION.replace('{tasks}', () => backgroundLabels(wait)))
+  addEvent(run.id, 'background_asked', { tasks: wait.tasks, ok: r.ok })
+}
+
+/** For the overrun message: what a held run is waiting for. */
+function backgroundNote(run) {
+  const wait = backgroundWait(run)
+  return wait ? `\nIts agent ended its turn and waits for its own background work: ${backgroundLabels(wait)}` : ''
+}
+
 /**
  * cursor: the turn end WITHOUT a hook.
  *
@@ -896,7 +935,7 @@ function syncOpenChats() {
  * measureActivity() does for claude.
  */
 async function cursorTurnEndDetected(run) {
-  if (run.harness !== 'cursor' || run.status !== 'running') return false
+  if (run.harness !== 'cursor' || run.status !== 'running' || run.background_wait) return false
   const state = cursorTranscriptState(run)
   if (!state?.turnEnded) return false
   return await finishByTurnEnd(run.id, 'cursor transcript')

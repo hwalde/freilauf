@@ -354,8 +354,12 @@ export function harnessOwnedPaths(harness) {
   // has no such directory, and naming a path that is not there costs nothing —
   // whereas a task file the finish gate counted as the agent's own work would
   // hold every offloaded run at "commit your changes first".
+  //
+  // An `ignored` file sits next to a `.gitignore` of the hub's and is named in
+  // full: git never lists its directory because of it, and the rest of that
+  // directory (a repo's own `.grok/`) is the agent's work.
   return [TASK_DIR, ...(getHarness(harness)?.hookFiles?.({ flReport: 'x' }) ?? [])
-    .map(d => String(d.path).split('/')[0])]
+    .map(d => (d.ignored ? String(d.path) : String(d.path).split('/')[0]))]
 }
 
 /**

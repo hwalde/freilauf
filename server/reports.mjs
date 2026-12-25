@@ -173,11 +173,64 @@ export function noteOperatorInput(runId, via = 'terminal') {
 
 /**
  * The session is over (or a new one starts): whatever the old agent said about
- * its attention describes a process that is gone. No event — the end itself is
- * recorded by whoever ended it.
+ * its attention describes a process that is gone, and so does the background
+ * work it waited for. No event — the end itself is recorded by whoever ended it.
  */
 export function clearAgentState(runId) {
+  clearBackgroundWait(runId)
   db.prepare(`UPDATE runs SET agent_state=NULL, agent_state_at=NULL WHERE id=? AND agent_state IS NOT NULL`).run(runId)
+}
+
+// ------------------------------------------------ a turn that ended, and work that did not
+//
+// Where a turn end closes the run (`turnEndsRun`), one that leaves a background
+// command of the agent's own running must not: the CLI wakes the agent when the
+// command ends, and closing now merges half its work. The plugin says what still
+// runs (`pendingWork`). The wait has two ways out besides the next turn end: the
+// hub asks the agent once per set of tasks (watcher.mjs, askAboutBackground —
+// a dev server never ends by itself), and the overrun alarm of the expected
+// duration reaches the operator and a supervisor as for any other silent run.
+
+/** The background work this turn end leaves running; `null` when it is no turn end at all. */
+function pendingWork(run, body) {
+  const pending = getHarness(run.harness)?.pendingWork?.(body)
+  return pending === undefined ? [] : pending
+}
+
+/** A `_turn_end` its plugin says is none (the session shutting down): dropped whole. */
+function droppedTurnEnd(run, kind, body) {
+  if (kind !== '_turn_end' || pendingWork(run, body) !== null) return false
+  detectorLog(run.id, { art: 'verworfen', grund: 'a stop hook that is not the end of a turn', kind, reason: body.reason })
+  return true
+}
+
+/** The recorded wait as an object, or null. */
+export function backgroundWait(run) {
+  try { return run?.background_wait ? JSON.parse(run.background_wait) : null } catch { return null }
+}
+
+/** The tasks of a wait in one line, for a message. */
+export function backgroundLabels(wait) {
+  const names = (wait?.tasks ?? []).map(t => t.label || t.type || t.id).filter(Boolean)
+  return names.slice(0, 3).join('; ') + (names.length > 3 ? ` (+${names.length - 3})` : '')
+}
+
+/** The same tasks as before keep their clock and the question already asked; any other set starts over. */
+function noteBackgroundWait(run, tasks) {
+  const key = (list) => list.map(t => t.id).sort().join('\n')
+  const before = backgroundWait(run)
+  if (!before || key(before.tasks) !== key(tasks)) {
+    db.prepare('UPDATE runs SET background_wait=? WHERE id=?')
+      .run(JSON.stringify({ since: Date.now(), tasks, asked: false }), run.id)
+    addEvent(run.id, 'background_wait', { tasks })
+  }
+  // Not "waiting for input": nobody has to type anything, and the turn the CLI
+  // wakes the agent for fires no prompt hook that would say "working" again.
+  noteAgentState(run, 'working', 'background')
+}
+
+export function clearBackgroundWait(runId) {
+  db.prepare('UPDATE runs SET background_wait=NULL WHERE id=? AND background_wait IS NOT NULL').run(runId)
 }
 
 // ------------------------------------------------ a dead pane, and who killed it
@@ -750,7 +803,9 @@ export async function handleReport(runId, body, via = 'http') {
       kind, session: body.session_id })
     return { ok: true, message: null }
   }
-  if (droppedSubagentHook(run, kind, body)) return { ok: true, message: null }
+  if (droppedSubagentHook(run, kind, body) || droppedTurnEnd(run, kind, body)) return { ok: true, message: null }
+  // What the agent says itself outranks what it left running.
+  if (['done', 'failed', 'help'].includes(kind)) clearBackgroundWait(runId)
   let text = typeof body.text === 'string' ? body.text : ''
   if (typeof body.file === 'string') {
     if (body.file.length > MAX_REPORT) return { ok: false, error: 'payload too large' }
@@ -849,8 +904,16 @@ export async function handleReport(runId, body, via = 'http') {
       addEvent(runId, 'pr', { pr: body.pr })
       break
     }
-    case '_turn_end':
+    case '_turn_end': {
       addEvent(runId, 'turn_end')
+      const pending = pendingWork(run, body)
+      // Only where this turn end would close the run: one that asked for help or
+      // is in the finish gate has said where it stands.
+      if (pending.length && run.status === 'running' && !run.finish_state && getHarness(run.harness)?.turnEndsRun) {
+        noteBackgroundWait(run, pending)
+        break
+      }
+      clearBackgroundWait(runId)
       // A turn that ended is an agent waiting for input — for every harness
       // whose CLI stays up. For one whose process exits with the turn, `_exit`
       // clears it a moment later.
@@ -860,6 +923,7 @@ export async function handleReport(runId, body, via = 'http') {
       // standing afterwards, so nothing else will ever say the work is over.
       await finishByTurnEnd(runId, 'stop hook')
       break
+    }
     case '_waiting':
       noteAgentState(run, 'waiting', body.source ?? 'hook')
       break
@@ -1166,7 +1230,7 @@ async function handleFollowUp(run, body, via) {
     detectorLog(runId, { art: 'verworfen', grund: 'hook report from a foreign claude session (a process the agent spawned)', kind, session: body.session_id })
     return { ok: true, message: null }
   }
-  if (droppedSubagentHook(run, kind, body)) return { ok: true, message: null }
+  if (droppedSubagentHook(run, kind, body) || droppedTurnEnd(run, kind, body)) return { ok: true, message: null }
   // The agent of a follow-up in the gate is gone — the escalation, as for a
   // first report. Every other hook on a finished run is what it always was: nothing.
   if (['_exit', '_pane_died'].includes(kind)) {
@@ -1204,12 +1268,15 @@ async function handleFollowUp(run, body, via) {
     return { ok: true, message: null }
   }
   if (kind === '_turn_end') {
+    const pending = pendingWork(run, body)
+    if (!pending.length) clearBackgroundWait(runId)
     noteAgentState(run, 'waiting', 'turn_end')
-    await followUpByTurnEnd(run, 'stop hook')
+    await followUpByTurnEnd(run, 'stop hook', pending)
     return { ok: true, message: null }
   }
   if (kind.startsWith('_')) return { ok: false, error: 'unknown or already finished run' }
   if (!FOLLOWUP_KINDS.includes(kind)) return { ok: false, error: `unknown kind '${kind}'` }
+  if (['done', 'failed', 'help'].includes(kind)) clearBackgroundWait(runId)
 
   let text = typeof body.text === 'string' ? body.text : ''
   if (typeof body.file === 'string') {
@@ -1401,13 +1468,22 @@ async function followUpDone(run, text, detail, via) {
  * cursor's net, for a follow-up: the turn ended on a finished run, and the
  * worktree holds commits nobody merged. The transcript's last answer is the
  * report, like finishByTurnEnd() does it for a first run.
+ *
+ * `pending`: background work the agent still waits for. The commits then stay
+ * where they are, under an open commission, so its overrun alarm covers a turn
+ * end that never comes.
  */
-export async function followUpByTurnEnd(run, source) {
+export async function followUpByTurnEnd(run, source, pending = []) {
   const harness = getHarness(run.harness)
   if (!harness?.turnEndsRun) return false
   let tip = null
   try { tip = await (await import('./integrate.mjs')).tipOfRun(run) } catch { tip = null }
   if (!wantsTurnEndFollowUp(run, tip, harness)) return false
+  if (pending.length) {
+    if (!run.followup_since) startFollowUpCommission(run.id, null, 'background')
+    noteBackgroundWait(run, pending)
+    return false
+  }
   const state = run.harness === 'cursor' ? transcriptState(run) : null
   const note = `_(Freilauf took this as a follow-up report: the agent ended its turn with new commits and without calling \`fl-report done\` — noticed via ${source}.)_`
   const text = [state?.lastAnswer, note].filter(Boolean).join('\n\n')

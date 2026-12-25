@@ -545,6 +545,10 @@ CREATE INDEX IF NOT EXISTS idx_escalations_run ON escalations(run_id);
 // The agent's own `_working prompt` hook follows a beat later; where the hook
 // carries no head this moment is how its echo is recognised.
 addColumn('runs', 'nudge_typed_at', 'TEXT')
+// The agent ended its turn while background work of its own still ran, on a coding
+// agent whose turn end closes the run (server/reports.mjs, noteBackgroundWait):
+// JSON { since, tasks: [{id, type, label}], asked }. NULL when it waits for nothing.
+addColumn('runs', 'background_wait', 'TEXT')
 // How often the clock handed this case to a round since a supervisor last
 // looked at it (server/supervision-clock.mjs): a case no round ever looks at is
 // parked like one six rounds found unchanged, not handed out forever.
