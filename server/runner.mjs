@@ -1222,7 +1222,7 @@ export async function resumeRun(runId, { reason = 'session_lost', text = null, a
   // went with it, and the watcher's pending-goal pass delivers it again.
   // …and so does the agent's attention: 'waiting' described a process that is gone.
   db.prepare(`UPDATE runs SET tmux_session=NULL, tmux_closed_at=NULL, resume_pending=1, goal_sent_at=NULL,
-              agent_state=NULL, agent_state_at=NULL, background_wait=NULL, session_alive_at=NULL,
+              agent_state=NULL, agent_state_at=NULL, background_wait=NULL, background_ended=0, session_alive_at=NULL,
               started_at=datetime(started_at, '+' || ? || ' seconds'),
               followup_since=CASE WHEN followup_since IS NULL THEN NULL
                                   ELSE datetime(followup_since, '+' || ? || ' seconds') END,

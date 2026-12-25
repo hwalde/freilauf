@@ -553,10 +553,13 @@ Sections: [Deploying and restarts](#deploying-and-restarts) ·
   without any does. `null` from `pendingWork` is no turn end and is dropped.
   The same in the finish gate where a turn end opened it (no check, no deadline
   meanwhile); an agent that reported there is merged whatever still runs.
-- Known gap: a command that ends just before the turn does is no longer pending,
-  so the run closes although the CLI wakes the agent once more for it. Nothing
-  announces that turn (measured, `docs/pitfalls.md`), and a grace period would
-  be a guess; commits it makes are taken up as a follow-up.
+- A task that ended DURING the turn (`_task_end`) holds the run as well, until the
+  next turn end or, where the agent had read the result already, `_settled`; one
+  that ended while the agent sat idle behind it does not, because the turn that
+  just ended was the one it was woken for. Known gap: a monitor that ends during a
+  turn one of its own events started reads as the latter.
+- Whether a turn end opened the gate is `runs.gate_by_turn_end`, written with
+  every `done`, never read out of the report's text.
 - Such a wait (`runs.background_wait`) never ends a run by the clock, because
   the hub cannot tell a test run from a dev server: after ten silent minutes
   the agent is asked, once per set of tasks (not while an incident is open), and

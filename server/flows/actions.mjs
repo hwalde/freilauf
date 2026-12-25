@@ -180,7 +180,7 @@ export const actions = {
   async killRun(run) {
     if (run.tmux_session) await sh('tmux', ['kill-session', '-t', `=${run.tmux_session}`])
     const r = db.prepare(`UPDATE runs SET status='aborted', ended_at=COALESCE(ended_at, datetime('now')),
-                tmux_closed_at=COALESCE(tmux_closed_at, datetime('now')), agent_state=NULL, agent_state_at=NULL, background_wait=NULL
+                tmux_closed_at=COALESCE(tmux_closed_at, datetime('now')), agent_state=NULL, agent_state_at=NULL, background_wait=NULL, background_ended=0
                 WHERE id=? AND status IN ('running','waiting_help','deferred')`).run(run.id)
     // Only when a row really changed: the status guard above means a run that
     // was already over is left alone, and an 'aborted' event for it would lie.

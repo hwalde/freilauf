@@ -49,7 +49,7 @@ KIND="$1"; shift
 
 case "$KIND" in
     done|failed|help|progress|branch|pr|access|reply) ;;
-    _turn_end|_exit|_rate_limit|_idle|_pane_died|_api_error|_working|_waiting) ;;
+    _turn_end|_exit|_rate_limit|_idle|_pane_died|_api_error|_working|_waiting|_task_end|_settled) ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'unknown kind: %s\n' "$KIND" >&2; exit 2 ;;
 esac
@@ -79,7 +79,7 @@ TEXT="" ; FILE_ARG="" ; DETAIL_ARG="" ; ERR="" ; SESSION_ID="" ; PROMPT_HEAD="" 
 # process the agent spawned (which inherits hooks and FL_RUN_ID but carries its own
 # session id) — its failures must not land on the run as incidents.
 if [[ "$KIND" == "_api_error" || "$KIND" == "_turn_end" || "$KIND" == "_exit" || "$KIND" == "_idle" \
-      || "$KIND" == "_working" || "$KIND" == "_waiting" ]]; then
+      || "$KIND" == "_working" || "$KIND" == "_waiting" || "$KIND" == "_task_end" || "$KIND" == "_settled" ]]; then
     HOOK_JSON=""
     if [[ "$KIND" == "_api_error" ]]; then
         if [[ -n "${1:-}" ]]; then

@@ -909,7 +909,7 @@ async function askAboutBackground(run, lastActMs) {
   // The row of this pass may be older than the turn end that settled the wait.
   const row = db.prepare('SELECT * FROM runs WHERE id=?').get(run.id)
   const wait = backgroundWait(row)
-  if (!wait || wait.asked || row.finish_state === 'merging' || !row.tmux_session || row.tmux_closed_at) return
+  if (!wait || wait.asked || wait.tasks.every(t => t.type === 'wake') || row.finish_state === 'merging' || !row.tmux_session || row.tmux_closed_at) return
   if (Date.now() - Math.max(wait.since, lastActMs || 0) < backgroundAskMs()) return
   if (openIncidentsOf(run.id).length) return
   db.prepare('UPDATE runs SET background_wait=? WHERE id=?').run(JSON.stringify({ ...wait, asked: true }), run.id)

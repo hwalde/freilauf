@@ -273,6 +273,11 @@ const plugin = {
    * purpose: Grok then skips the cursor entry and the turn end arrives once
    * (measured with 2.0.25), while an older cursor-agent reads only the first
    * file. It also reaches a repository that brings its own `.cursor/hooks.json`.
+   *
+   * `task_complete` announces the one turn no payload does: a command that ends
+   * DURING a turn is listed no more at its end, and Grok wakes the agent for it
+   * right after. Only an agent that collected the result in that turn is not
+   * woken; `idle_prompt`, a minute after the last turn, says so.
    */
   hookFiles({ flReport }) {
     const cmd = (...args) => `${flReport} ${args.join(' ')}`
@@ -289,7 +294,13 @@ const plugin = {
     }, {
       path: '.grok/hooks/freilauf.json',
       ignored: true,
-      content: JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: cmd('_turn_end') }] }] } }, null, 2) + '\n',
+      content: JSON.stringify({ hooks: {
+        Stop: [{ hooks: [{ type: 'command', command: cmd('_turn_end') }] }],
+        Notification: [
+          { matcher: 'task_complete', hooks: [{ type: 'command', command: cmd('_task_end') }] },
+          { matcher: 'idle_prompt', hooks: [{ type: 'command', command: cmd('_settled') }] },
+        ],
+      } }, null, 2) + '\n',
     }, {
       // The agent commits with `git add -A`; neither file may travel with it. (Where
       // the repository brings this very file, it decides, and the hook can.)

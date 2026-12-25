@@ -1765,7 +1765,9 @@ try {
     // (measured with 2.0.25); its own format is the one with the matcher group.
     const files = Object.fromEntries(HP.cursor.hookFiles({ flReport: '/bin/fl-report' }).map(f => [f.path, f]))
     const grok = JSON.parse(files['.grok/hooks/freilauf.json'].content)
-    equal(Object.keys(grok.hooks).join(','), 'Stop', 'the turn end and nothing else')
+    equal(Object.keys(grok.hooks).join(','), 'Stop,Notification', 'the turn end and what became of background work')
+    equal(grok.hooks.Notification.map(n => `${n.matcher}:${n.hooks[0].command}`).join(','),
+      'task_complete:/bin/fl-report _task_end,idle_prompt:/bin/fl-report _settled', 'one kind each')
     equal(grok.hooks.Stop[0].hooks[0].command, JSON.parse(files['.cursor/hooks.json'].content).hooks.stop[0].command, 'word for word')
     equal(grok.hooks.Stop[0].hooks[0].type, 'command', 'its type')
   })
@@ -9532,7 +9534,7 @@ print(json.dumps([m.body_from_row(dict(row, supervisor=1)), m.body_from_row(dict
 
   await check('fl-report accepts the two attention kinds', () => {
     const report = readFileSync(new URL('../bin/fl-report', import.meta.url), 'utf8')
-    contains(report, '_working|_waiting) ;;', 'in the kind list')
+    for (const kind of ['_working', '_waiting']) isTrue(new RegExp(`^ +_turn_end\\|.*\\|${kind}\\b.*\\) ;;$`, 'm').test(report), `${kind} in the kind list`)
   })
 
   await check('the status word exists in every language', async () => {

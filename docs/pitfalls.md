@@ -200,8 +200,11 @@ change are in `AGENTS.md`.
 - When both files name the same command, Grok runs only its own format's hook;
   with different commands it runs both.
 - The turn a finished background task wakes the agent for fires no prompt hook. A
-  task that ends during the turn is listed no more, and still wakes the agent once
-  after it.
+  task that ends during a turn is listed no more at its end and still wakes the
+  agent once after it (two such tasks: one turn), unless the agent collected the
+  result in that turn (`AwaitShell`). Grok's own `Notification` hook tells:
+  `task_complete` the moment a task ends, `idle_prompt` 60 s after the last turn,
+  that one also while a background command still runs.
 - Grok Build writes a turn into the transcript when the turn ends, not while it
   runs: the file's mtime is the last turn's end, and a long turn looks silent.
 - A line typed while a background command runs does not stop the command; the agent

@@ -483,6 +483,13 @@ when the answer was typed into the terminal.
 | starts processing input — a prompt was submitted, a tool call begins | `fl-report _working prompt` when a human submitted a line, `fl-report _working tool` (or any other word) for a tool call or a status the CLI reports by itself; with the submitted text's start as `prompt_head` where the hook carries it (see below) | `runs.agent_state='working'`; on a `waiting_help` run it ends the help call (`answerHelpCall`); on a finished run with no open follow-up commission it OPENS one (`startFollowUpCommission`) — at once for `prompt`, never for a line the harness injected into its own session, and for everything else only once the **grace window** since the last report has passed (`commissionOnWorking`, two minutes, `FREILAUF_ATTENTION_GRACE_MS`) |
 | its turn is over and it waits for a human | `fl-report _turn_end` (the same kind cursor's run end uses; it implies waiting) or `fl-report _waiting` (for a second channel such as an idle notification) | `runs.agent_state='waiting'`; the run displays as "waiting for input"; the watcher writes no `no_activity` and pauses the follow-up overrun clock |
 
+Two more kinds belong to `pendingWork` and matter only with it: `fl-report
+_task_end` when a background task of the agent's ended, `fl-report _settled` when
+the CLI says the session has been idle for a while. A task that ends during a turn
+is in no list any more when the turn ends, although the CLI wakes the agent for it:
+the hub then holds the run until the next turn end or `_settled` (cursor:
+`Notification` with matcher `task_complete` and `idle_prompt`).
+
 One thing the hub does WITHOUT the plugin: the first key the operator types
 into the run's browser terminal (or a line through the send form) takes a
 waiting run back to `working` at once, with `source: 'terminal'` / `'send'`
