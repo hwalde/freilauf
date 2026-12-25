@@ -281,7 +281,7 @@ const plugin = {
    */
   hookFiles({ flReport }) {
     const cmd = (...args) => `${flReport} ${args.join(' ')}`
-    // Grok kills a hook after 5 s; fl-report may wait 10 s for the hub before it
+    // Grok kills a Notification hook after 5 s by default; fl-report may wait 10 s for the hub before it
     // falls back to the inbox, and a lost `_task_end` closes the run too early.
     const native = (...args) => [{ type: 'command', command: cmd(...args), timeout: 30 }]
     return [{
